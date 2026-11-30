@@ -22,6 +22,11 @@ import {
 import { zodTenantSchema } from "../../models/tenants";
 import { throwError } from "../../helpers/throwError";
 import { tenantDashboardMessages, tenantsMessages } from "../../config/messages";
+import {
+  getTodaySupervisorAttendance,
+  recordSupervisorAttendance,
+  SupervisorAttendanceAction,
+} from "../../operations/supervisorAttendance";
 
 // Input Validation for Create a tenant settings
 const createInputValidation = z.object({
@@ -118,6 +123,37 @@ export const getTenantUsersValidation = z.object({
     sortOrder: z.enum(["asc", "desc"]).default("desc"),
   }),
 });
+
+const supervisorAttendanceInputValidation = z.object({
+  action: z.enum(["CHECK_IN", "CHECK_OUT"]),
+}).strict();
+
+const getSupervisorIdentity = (credentials: unknown) => {
+  if (!credentials || typeof credentials !== "object") {
+    return null;
+  }
+
+  const outer = credentials as Record<string, unknown>;
+  const claims =
+    outer.credentials && typeof outer.credentials === "object"
+      ? (outer.credentials as Record<string, unknown>)
+      : outer;
+  const subject = [claims.sub, claims.userId, claims.id].find(
+    (value): value is string =>
+      typeof value === "string" && value.trim().length > 0
+  );
+  if (!subject) {
+    return null;
+  }
+
+  return {
+    subject: subject.trim(),
+    tenantId:
+      typeof claims.tenantId === "string" && claims.tenantId.trim()
+        ? claims.tenantId.trim()
+        : undefined,
+  };
+};
 
 // Shared response/error shape for the tenant dashboard endpoints.
 const respondTenantDashboard = async <T>(
@@ -230,6 +266,83 @@ const createTenantInputValidation = z.object({
 
 
 export default {
+
+  async getTodaySupervisorAttendance(req: Request, h: ResponseToolkit) {
+    const identity = getSupervisorIdentity(req.auth.credentials);
+    if (!identity?.tenantId) {
+      return h.response({
+        success: false,
+        message: "Authenticated tenant identity is missing",
+      }).code(401);
+    }
+
+    try {
+      const attendance = await getTodaySupervisorAttendance(identity.tenantId);
+      return h.response({
+        success: true,
+        message: "Today's supervisor attendance fetched successfully",
+        data: attendance,
+      }).code(200);
+    } catch (error: any) {
+      if (error?.isBoom) {
+        return h.response({
+          success: false,
+          message: error.message,
+        }).code(error.output.statusCode);
+      }
+      console.error("Get supervisor attendance error:", error);
+      return h.response({
+        success: false,
+        message: "Unable to fetch supervisor attendance",
+      }).code(500);
+    }
+  },
+
+  async recordSupervisorAttendance(req: Request, h: ResponseToolkit) {
+    const parsedPayload = supervisorAttendanceInputValidation.safeParse(req.payload);
+    if (!parsedPayload.success) {
+      return h.response({
+        success: false,
+        message: "Invalid attendance action",
+        errors: parsedPayload.error.issues,
+      }).code(400);
+    }
+
+    const identity = getSupervisorIdentity(req.auth.credentials);
+    if (!identity) {
+      return h.response({
+        success: false,
+        message: "Authenticated supervisor identity is missing",
+      }).code(401);
+    }
+
+    try {
+      const attendance = await recordSupervisorAttendance(
+        identity.subject,
+        identity.tenantId,
+        parsedPayload.data.action as SupervisorAttendanceAction
+      );
+      return h.response({
+        success: true,
+        message: parsedPayload.data.action === "CHECK_IN"
+          ? "Supervisor checked in successfully"
+          : "Supervisor checked out successfully",
+        data: attendance,
+      }).code(parsedPayload.data.action === "CHECK_IN" ? 201 : 200);
+    } catch (error: any) {
+      if (error?.isBoom) {
+        return h.response({
+          success: false,
+          message: error.message,
+        }).code(error.output.statusCode);
+      }
+      console.error("Supervisor attendance error:", error);
+      return h.response({
+        success: false,
+        message: "Unable to record supervisor attendance",
+      }).code(500);
+    }
+  },
 
   //create new tenant
 

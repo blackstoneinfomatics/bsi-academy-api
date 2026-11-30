@@ -6,6 +6,20 @@ const register = async (server: Server): Promise<void> => {
   // Register all routes for this unit
   const routes: ServerRoute[] = [
 
+
+   {
+  method: 'POST',
+  path: '/tenant/supervisor-attendance',
+  options: {
+    handler: handler.recordSupervisorAttendance,
+    description: 'Record supervisor check-in or check-out attendance',
+    tags: ['api', 'tenant', 'attendance'],
+    auth: {
+      strategies: ['jwt'],
+    },
+  },
+},
+
    {
   method: 'POST',
   path: '/tenant',
