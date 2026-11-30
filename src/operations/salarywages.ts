@@ -402,6 +402,7 @@ export const runSalaryCalculationForDate = async (dateStr: string) => {
       const pendingSalary = await salaryandwages.findOne({
         employeeId,
         paymentStatus: "Pending",
+        salarySource: { $exists: false },
         $or: [{ paymentDate: "" }],
       });
 

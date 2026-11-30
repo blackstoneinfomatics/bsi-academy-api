@@ -140,45 +140,54 @@ export const getTodaySupervisorAttendance = async (tenantId: string) => {
     .lean()
     .exec();
   if (!tenant) {
-    throw notFound("Supervisor tenant was not found");
+    throw notFound("Tenant was not found");
   }
 
   const attendanceDate = getAttendanceDate(new Date(), tenant.timeZone || "UTC");
-  const supervisors = await UserModel.find({
+  const users = await UserModel.find({
     tenantId,
-    role: "SUPERVISOR",
     status: "Active",
   })
-    .select("_id userName")
+    .select("_id userId userName role")
     .sort({ userName: 1 })
     .lean()
     .exec();
+  const attendanceUsers = users.filter(
+    (user) => Array.isArray(user.role) && user.role.length > 0
+  );
   const attendanceRecords = await SupervisorAttendanceModel.find({
     tenantId,
     attendanceDate,
-    supervisorId: { $in: supervisors.map(({ _id }) => String(_id)) },
+    supervisorId: { $in: attendanceUsers.map(({ _id }) => String(_id)) },
   })
     .lean()
     .exec();
-  const attendanceBySupervisorId = new Map(
+  const attendanceByUserId = new Map(
     attendanceRecords.map((record) => [record.supervisorId, record])
   );
 
-  return supervisors.map((supervisor) => {
-    const supervisorId = String(supervisor._id);
-    const attendance = attendanceBySupervisorId.get(supervisorId);
+  return attendanceUsers.map((user) => {
+    const userId = String(user._id);
+    const roles = user.role;
+    const attendance = attendanceByUserId.get(userId);
     if (attendance) {
       const sessions = getSessions(attendance);
       return {
         ...attendance,
+        userId: user.userId,
+        supervisorName: user.userName,
+        supervisorRole: roles[0],
+        roles,
         attendanceStatus: getAttendanceStatus(sessions),
       };
     }
 
     return {
-      supervisorId,
-      supervisorName: supervisor.userName,
-      supervisorRole: "SUPERVISOR" as const,
+      supervisorId: userId,
+      userId: user.userId,
+      supervisorName: user.userName,
+      supervisorRole: roles[0],
+      roles,
       tenantId,
       tenantCode: tenant.tenantCode,
       tenantName: tenant.tenantName,
@@ -206,15 +215,19 @@ export const recordSupervisorAttendance = async (
   const supervisor = await UserModel.findOne({
     ...identityFilter,
     ...(tenantId ? { tenantId } : {}),
-    role: "SUPERVISOR",
     status: "Active",
   })
-    .select("_id tenantId userName role")
+    .select("_id userId tenantId userName role")
     .lean()
     .exec();
 
-  if (!supervisor || !supervisor.tenantId) {
-    throw forbidden("Only active supervisors can record attendance");
+  if (
+    !supervisor ||
+    !supervisor.tenantId ||
+    !Array.isArray(supervisor.role) ||
+    supervisor.role.length === 0
+  ) {
+    throw forbidden("Only active tenant users with an assigned role can record attendance");
   }
 
   const tenant = await TenantModel.findOne({ tenantCode: supervisor.tenantId })
@@ -222,7 +235,7 @@ export const recordSupervisorAttendance = async (
     .lean()
     .exec();
   if (!tenant) {
-    throw notFound("Supervisor tenant was not found");
+    throw notFound("Tenant was not found");
   }
 
   const now = new Date();
@@ -237,12 +250,18 @@ export const recordSupervisorAttendance = async (
     let attendance = await SupervisorAttendanceModel.findOne(attendanceFilter).exec();
     if (attendance) {
       attendance.timeZone = timeZone;
+      attendance.userId = supervisor.userId;
+      attendance.supervisorName = supervisor.userName;
+      attendance.supervisorRole = supervisor.role[0];
+      attendance.roles = supervisor.role;
       addCheckInSession(attendance, now);
     } else {
       attendance = new SupervisorAttendanceModel({
         ...attendanceFilter,
+        userId: supervisor.userId,
         supervisorName: supervisor.userName,
-        supervisorRole: "SUPERVISOR",
+        supervisorRole: supervisor.role[0],
+        roles: supervisor.role,
         tenantId: supervisor.tenantId,
         tenantCode: tenant.tenantCode,
         tenantName: tenant.tenantName,
@@ -275,6 +294,10 @@ export const recordSupervisorAttendance = async (
           throw error;
         }
         attendance.timeZone = timeZone;
+        attendance.userId = supervisor.userId;
+        attendance.supervisorName = supervisor.userName;
+        attendance.supervisorRole = supervisor.role[0];
+        attendance.roles = supervisor.role;
         addCheckInSession(attendance, now);
         return attendance.save();
       }
@@ -288,6 +311,10 @@ export const recordSupervisorAttendance = async (
   }
 
   attendance.timeZone = timeZone;
+  attendance.userId = supervisor.userId;
+  attendance.supervisorName = supervisor.userName;
+  attendance.supervisorRole = supervisor.role[0];
+  attendance.roles = supervisor.role;
   const sessions = getSessions(attendance);
   if (sessions.some((session) => !session.checkOutTime)) {
     closeOpenSessions(sessions, now, timeZone);

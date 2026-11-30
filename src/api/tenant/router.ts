@@ -12,7 +12,7 @@ const register = async (server: Server): Promise<void> => {
   path: '/tenant/supervisor-attendance',
   options: {
     handler: handler.recordSupervisorAttendance,
-    description: 'Record supervisor check-in or check-out attendance',
+    description: 'Record tenant user check-in or check-out attendance',
     tags: ['api', 'tenant', 'attendance'],
     auth: {
       strategies: ['jwt'],

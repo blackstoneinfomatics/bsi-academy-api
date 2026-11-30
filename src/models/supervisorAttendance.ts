@@ -16,8 +16,10 @@ export interface ISupervisorAttendanceSession {
 
 export interface ISupervisorAttendance extends Document {
   supervisorId: string;
+  userId?: string;
   supervisorName: string;
-  supervisorRole: "SUPERVISOR";
+  supervisorRole: string;
+  roles?: string[];
   tenantId: string;
   tenantCode: string;
   tenantName: string;
@@ -47,8 +49,10 @@ const supervisorAttendanceSessionSchema = new Schema<ISupervisorAttendanceSessio
 const supervisorAttendanceSchema = new Schema<ISupervisorAttendance>(
   {
     supervisorId: { type: String, required: true },
+    userId: { type: String, required: false },
     supervisorName: { type: String, required: true },
-    supervisorRole: { type: String, required: true, enum: ["SUPERVISOR"] },
+    supervisorRole: { type: String, required: true },
+    roles: { type: [String], required: false, default: [] },
     tenantId: { type: String, required: true },
     tenantCode: { type: String, required: true },
     tenantName: { type: String, required: true },

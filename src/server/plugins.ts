@@ -34,6 +34,7 @@ import salaryandwagesAPI from "../api/salarywages/router";
 import packageAPI from "../api/package/router"
 import leaveRequestAPI from "../api/leaveRequest/router";
 import TeachermeetingAPI from "../api/teacherMeeting/router"
+import teacherAttendanceAPI from "../api/teacherAttendance/router"
 import Level from "../api/level/router"; 
 import AdminAssignment from "../api/adminAssignment/router";
 import fileUplocadAPI from "../api/fileUpload/router";
@@ -163,6 +164,9 @@ export const appPlugins = [
   },
   {
     plugin:TeachermeetingAPI,
+  },
+  {
+    plugin: teacherAttendanceAPI,
   },
   {
     plugin:Level,

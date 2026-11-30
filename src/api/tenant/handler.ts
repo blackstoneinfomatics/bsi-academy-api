@@ -124,11 +124,11 @@ export const getTenantUsersValidation = z.object({
   }),
 });
 
-const supervisorAttendanceInputValidation = z.object({
+const tenantAttendanceInputValidation = z.object({
   action: z.enum(["CHECK_IN", "CHECK_OUT"]),
 }).strict();
 
-const getSupervisorIdentity = (credentials: unknown) => {
+const getTenantUserIdentity = (credentials: unknown) => {
   if (!credentials || typeof credentials !== "object") {
     return null;
   }
@@ -268,7 +268,7 @@ const createTenantInputValidation = z.object({
 export default {
 
   async getTodaySupervisorAttendance(req: Request, h: ResponseToolkit) {
-    const identity = getSupervisorIdentity(req.auth.credentials);
+    const identity = getTenantUserIdentity(req.auth.credentials);
     if (!identity?.tenantId) {
       return h.response({
         success: false,
@@ -280,7 +280,7 @@ export default {
       const attendance = await getTodaySupervisorAttendance(identity.tenantId);
       return h.response({
         success: true,
-        message: "Today's supervisor attendance fetched successfully",
+        message: "Today's tenant attendance fetched successfully",
         data: attendance,
       }).code(200);
     } catch (error: any) {
@@ -290,16 +290,16 @@ export default {
           message: error.message,
         }).code(error.output.statusCode);
       }
-      console.error("Get supervisor attendance error:", error);
+      console.error("Get tenant attendance error:", error);
       return h.response({
         success: false,
-        message: "Unable to fetch supervisor attendance",
+        message: "Unable to fetch tenant attendance",
       }).code(500);
     }
   },
 
   async recordSupervisorAttendance(req: Request, h: ResponseToolkit) {
-    const parsedPayload = supervisorAttendanceInputValidation.safeParse(req.payload);
+    const parsedPayload = tenantAttendanceInputValidation.safeParse(req.payload);
     if (!parsedPayload.success) {
       return h.response({
         success: false,
@@ -308,11 +308,11 @@ export default {
       }).code(400);
     }
 
-    const identity = getSupervisorIdentity(req.auth.credentials);
+    const identity = getTenantUserIdentity(req.auth.credentials);
     if (!identity) {
       return h.response({
         success: false,
-        message: "Authenticated supervisor identity is missing",
+        message: "Authenticated tenant user identity is missing",
       }).code(401);
     }
 
@@ -325,8 +325,8 @@ export default {
       return h.response({
         success: true,
         message: parsedPayload.data.action === "CHECK_IN"
-          ? "Supervisor checked in successfully"
-          : "Supervisor checked out successfully",
+          ? "Checked in successfully"
+          : "Checked out successfully",
         data: attendance,
       }).code(parsedPayload.data.action === "CHECK_IN" ? 201 : 200);
     } catch (error: any) {
@@ -336,10 +336,10 @@ export default {
           message: error.message,
         }).code(error.output.statusCode);
       }
-      console.error("Supervisor attendance error:", error);
+      console.error("Tenant user attendance error:", error);
       return h.response({
         success: false,
-        message: "Unable to record supervisor attendance",
+        message: "Unable to record attendance",
       }).code(500);
     }
   },

@@ -15,6 +15,8 @@ const salarywagesSchema = new Schema<ISalarywages>(
     balanceAmount: { type: Number, required: true },
     deductionAmount: { type: Number, required: true },
     isSalaryProcessed: { type: Boolean, default: false },
+    salarySource: { type: String, required: false },
+    attendanceDate: { type: String, required: false },
 
     paymentDate: { type: Date, required: false },
     paymentStatus: { type: String, required: false },
@@ -37,6 +39,14 @@ const salarywagesSchema = new Schema<ISalarywages>(
   {
     collection: "salarywages",
     timestamps: false,
+  }
+);
+
+salarywagesSchema.index(
+  { employeeId: 1, salarySource: 1, attendanceDate: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { salarySource: "TEACHER_ATTENDANCE" },
   }
 );
 

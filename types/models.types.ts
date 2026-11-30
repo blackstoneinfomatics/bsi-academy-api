@@ -2120,6 +2120,8 @@ export interface ISalarywages extends Document {
   updatedDate: Date;
   updatedBy: string;
   isSalaryProcessed?: boolean;
+  salarySource?: string;
+  attendanceDate?: string;
 }
 
 export interface ISalarywagesCreate {
@@ -2141,6 +2143,8 @@ export interface ISalarywagesCreate {
   createdBy: string;
   updatedDate: Date;
   updatedBy: string;
+  salarySource?: string;
+  attendanceDate?: string;
 }
 
 export interface IPackage extends Document {
