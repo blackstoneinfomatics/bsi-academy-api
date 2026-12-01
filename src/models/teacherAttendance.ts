@@ -1,7 +1,12 @@
 import mongoose, { Document, Schema } from "mongoose";
 import { RecruitmentEmployment } from "../shared/enum";
 
-export type TeacherAttendanceStatus = "Checked In" | "Checked Out";
+export type TeacherAttendanceStatus =
+  | "Present"
+  | "Absent"
+  | "Late"
+  | "Checked In"
+  | "Checked Out";
 export type TeacherAttendanceCategory = "FULL_DAY" | "HALF_DAY" | "HOURLY";
 
 export interface ITeacherAttendanceSession {
@@ -65,9 +70,9 @@ const teacherAttendanceSchema = new Schema<ITeacherAttendance>(
     workingHours: { type: String, required: true, default: "0h 0m" },
     attendanceStatus: {
       type: String,
-      enum: ["Checked In", "Checked Out"],
+      enum: ["Present", "Absent", "Late", "Checked In", "Checked Out"],
       required: true,
-      default: "Checked Out",
+      default: "Absent",
     },
     attendanceCategory: {
       type: String,

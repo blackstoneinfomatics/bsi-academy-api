@@ -10,7 +10,7 @@ const register = async (server: Server): Promise<void> => {
       options: {
         handler: handler.getToday,
         description:
-          "Get the authenticated teacher's attendance by period (daily, weekly, or monthly)",
+          "Get the authenticated teacher's attendance by period, including status and employment details",
         tags: ["api", "teacher", "attendance"],
         validate: {
           query: Joi.object({
@@ -27,8 +27,31 @@ const register = async (server: Server): Promise<void> => {
       path: "/teacher-attendance",
       options: {
         handler: handler.recordAction,
-        description: "Record teacher check-in or check-out attendance",
+        description:
+          "Record teacher check-in or check-out; check-in status is based on preferred working hours",
         tags: ["api", "teacher", "attendance"],
+        auth: { strategies: ["jwt"] },
+      },
+    },
+    {
+      method: "GET",
+      path: "/teacher-attendance/{teacherId}/details",
+      options: {
+        handler: handler.getDetails,
+        description:
+          "Get a teacher's daily, weekly, or monthly attendance details",
+        tags: ["api", "teacher", "attendance"],
+        validate: {
+          params: Joi.object({
+            teacherId: Joi.string().required(),
+          }),
+          query: Joi.object({
+            period: Joi.string()
+              .valid("daily", "weekly", "monthly")
+              .default("daily"),
+            date: Joi.string().pattern(/^\d{4}-\d{2}-\d{2}$/),
+          }),
+        },
         auth: { strategies: ["jwt"] },
       },
     },

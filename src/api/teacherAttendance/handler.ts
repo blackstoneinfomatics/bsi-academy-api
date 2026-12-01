@@ -1,6 +1,7 @@
 import { Request, ResponseToolkit } from "@hapi/hapi";
 import { z } from "zod";
 import {
+  getTeacherAttendanceDetailsById,
   getTodayTeacherAttendance,
   recordTeacherAttendance,
   TeacherAttendanceAction,
@@ -11,6 +12,10 @@ const attendanceActionSchema = z.object({
 }).strict();
 const attendancePeriodSchema = z.object({
   period: z.enum(["daily", "weekly", "monthly"]).optional(),
+}).strict();
+const attendanceDetailsQuerySchema = z.object({
+  period: z.enum(["daily", "weekly", "monthly"]).optional(),
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
 }).strict();
 
 const getTeacherIdentity = (credentials: unknown) => {
@@ -105,6 +110,41 @@ const handler = {
       return h.response({
         success: true,
         message: "Teacher attendance fetched successfully",
+        data: attendance,
+      }).code(200);
+    } catch (error) {
+      return respondWithError(h, error);
+    }
+  },
+
+  async getDetails(req: Request, h: ResponseToolkit) {
+    const identity = getTeacherIdentity(req.auth.credentials);
+    if (!identity) {
+      return h
+        .response({ success: false, message: "Authenticated user identity is missing" })
+        .code(401);
+    }
+
+    const parsedQuery = attendanceDetailsQuerySchema.safeParse(req.query);
+    if (!parsedQuery.success) {
+      return h.response({
+        success: false,
+        message: "Invalid attendance detail filter",
+        errors: parsedQuery.error.issues,
+      }).code(400);
+    }
+
+    try {
+      const attendance = await getTeacherAttendanceDetailsById(
+        identity.subject,
+        identity.tenantId,
+        String(req.params.teacherId),
+        parsedQuery.data.period ?? "daily",
+        parsedQuery.data.date
+      );
+      return h.response({
+        success: true,
+        message: "Teacher attendance details fetched successfully",
         data: attendance,
       }).code(200);
     } catch (error) {

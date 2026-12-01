@@ -63,7 +63,7 @@ const loadTeacherContext = async (
     role: "TEACHER",
     status: "Active",
   })
-    .select("_id userId tenantId userName email role")
+    .select("_id userId tenantId userName email role profileImage position")
     .lean()
     .exec();
 
@@ -84,7 +84,7 @@ const loadTeacherContext = async (
     applicationStatus: "APPROVED",
   })
     .select(
-      "employmentType expectedSalary salaryType preferedWorkingHours availableWorkingDays"
+      "employmentType expectedSalary salaryType preferedWorkingHours availableWorkingDays position positionApplied teachingMode currency joiningAvailability"
     )
     .lean()
     .exec();
@@ -99,6 +99,18 @@ const loadTeacherContext = async (
     throw badRequest("Approved teacher is missing a valid employment type");
   }
   const employmentType = recruitment.employmentType;
+  const employmentDetails = {
+    employmentType: recruitment.employmentType,
+    expectedSalary: recruitment.expectedSalary,
+    salaryType: recruitment.salaryType,
+    preferedWorkingHours: recruitment.preferedWorkingHours,
+    availableWorkingDays: recruitment.availableWorkingDays,
+    position: recruitment.position,
+    positionApplied: recruitment.positionApplied,
+    teachingMode: recruitment.teachingMode,
+    currency: recruitment.currency,
+    joiningAvailability: recruitment.joiningAvailability,
+  };
 
   const tenant = await TenantModel.findOne({ tenantCode: teacherTenantId })
     .select("tenantCode timeZone")
@@ -108,10 +120,91 @@ const loadTeacherContext = async (
     throw notFound("Tenant was not found");
   }
 
-  return { teacher: authenticatedTeacher, recruitment, tenant, employmentType };
+  return {
+    teacher: authenticatedTeacher,
+    recruitment,
+    tenant,
+    employmentType,
+    employmentDetails,
+  };
 };
 
-const parsePreferredHours = (value?: string): number => {
+const getPeriodDateRange = (
+  period: TeacherAttendancePeriod,
+  referenceDate: string
+): { startDate: string; endDate: string } => {
+  const parsedDate = new Date(`${referenceDate}T00:00:00.000Z`);
+  if (
+    Number.isNaN(parsedDate.getTime()) ||
+    parsedDate.toISOString().slice(0, 10) !== referenceDate
+  ) {
+    throw badRequest("Attendance date must be a valid YYYY-MM-DD date");
+  }
+
+  if (period === "daily") {
+    return { startDate: referenceDate, endDate: referenceDate };
+  }
+
+  if (period === "weekly") {
+    const daysSinceMonday = (parsedDate.getUTCDay() + 6) % 7;
+    const monday = new Date(parsedDate);
+    monday.setUTCDate(parsedDate.getUTCDate() - daysSinceMonday);
+    const sunday = new Date(monday);
+    sunday.setUTCDate(monday.getUTCDate() + 6);
+    return {
+      startDate: monday.toISOString().slice(0, 10),
+      endDate: sunday.toISOString().slice(0, 10),
+    };
+  }
+
+  const year = parsedDate.getUTCFullYear();
+  const month = parsedDate.getUTCMonth();
+  return {
+    startDate: new Date(Date.UTC(year, month, 1)).toISOString().slice(0, 10),
+    endDate: new Date(Date.UTC(year, month + 1, 0))
+      .toISOString()
+      .slice(0, 10),
+  };
+};
+
+const getDateRangeDays = (startDate: string, endDate: string): string[] => {
+  const days: string[] = [];
+  const cursor = new Date(`${startDate}T00:00:00.000Z`);
+  const end = new Date(`${endDate}T00:00:00.000Z`);
+  while (cursor <= end) {
+    days.push(cursor.toISOString().slice(0, 10));
+    cursor.setUTCDate(cursor.getUTCDate() + 1);
+  }
+  return days;
+};
+
+const formatClockTime = (date: Date, timeZone: string): string =>
+  new Intl.DateTimeFormat("en-US", {
+    timeZone,
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: true,
+  }).format(date);
+
+const formatDuration = (minutes: number): string =>
+  `${String(Math.floor(minutes / 60)).padStart(2, "0")}h ${String(
+    minutes % 60
+  ).padStart(2, "0")}m`;
+
+const formatVariance = (minutes: number): string => {
+  const sign = minutes > 0 ? "+" : minutes < 0 ? "-" : "";
+  const absoluteMinutes = Math.abs(minutes);
+  if (absoluteMinutes < 60) {
+    return `${sign}${absoluteMinutes}m`;
+  }
+  return `${sign}${Math.floor(absoluteMinutes / 60)}h ${String(
+    absoluteMinutes % 60
+  ).padStart(2, "0")}m`;
+};
+
+const parsePreferredHours = (
+  value?: string
+): { startMinutes: number; endMinutes: number; durationMinutes: number } => {
   if (!value) {
     throw badRequest("Approved teacher is missing preferred working hours");
   }
@@ -167,7 +260,38 @@ const parsePreferredHours = (value?: string): number => {
     throw badRequest("Preferred working-hours end must be after its start");
   }
 
-  return endMinutes - start.minutes;
+  return {
+    startMinutes: start.minutes,
+    endMinutes,
+    durationMinutes: endMinutes - start.minutes,
+  };
+};
+
+const getLocalMinutes = (date: Date, timeZone: string): number => {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone,
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(date);
+  const values = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
+  return (
+    Number(values.hour) * 60 +
+    Number(values.minute) +
+    Number(values.second) / 60
+  );
+};
+
+const getCheckInStatus = (
+  checkInTime: Date,
+  timeZone: string,
+  preferredWorkingHours?: string
+): "Present" | "Late" => {
+  const { startMinutes } = parsePreferredHours(preferredWorkingHours);
+  return getLocalMinutes(checkInTime, timeZone) > startMinutes
+    ? "Late"
+    : "Present";
 };
 
 const getScheduledDays = (availableWorkingDays?: string[]): Set<number> => {
@@ -240,7 +364,9 @@ const calculateAttendancePay = (
     throw badRequest("Approved teacher has an unsupported employment type");
   }
 
-  const expectedMinutes = parsePreferredHours(recruitment.preferedWorkingHours);
+  const { durationMinutes: expectedMinutes } = parsePreferredHours(
+    recruitment.preferedWorkingHours
+  );
   const scheduledDays = getScheduledDays(recruitment.availableWorkingDays);
   const periodWorkdayCount = getPeriodWorkdayCount(
     recruitment.salaryType,
@@ -354,9 +480,11 @@ export const getTodayTeacherAttendance = async (
   tenantId?: string,
   period: TeacherAttendancePeriod = "daily"
 ) => {
-  const { teacher, tenant } = await loadTeacherContext(subject, tenantId);
+  const { teacher, recruitment, tenant, employmentDetails } =
+    await loadTeacherContext(subject, tenantId);
   const timeZone = tenant.timeZone || "UTC";
-  const today = getAttendanceDate(new Date(), timeZone);
+  const now = new Date();
+  const today = getAttendanceDate(now, timeZone);
   const [year, month, day] = today.split("-").map(Number);
   const todayUtc = new Date(Date.UTC(year, month - 1, day));
   let startDate = today;
@@ -390,6 +518,7 @@ export const getTodayTeacherAttendance = async (
       period,
       startDate,
       endDate,
+      employmentDetails,
       records,
       summary: {
         totalDays: records.length,
@@ -411,7 +540,55 @@ export const getTodayTeacherAttendance = async (
     .lean()
     .exec();
 
-  return attendance ?? {
+  if (attendance) {
+    return { ...attendance, employmentDetails };
+  }
+
+  const scheduledDays = getScheduledDays(recruitment.availableWorkingDays);
+  const attendanceWeekday = new Date(`${today}T00:00:00.000Z`).getUTCDay();
+  const isScheduledWorkday = scheduledDays.has(attendanceWeekday);
+  const preferredHours = parsePreferredHours(recruitment.preferedWorkingHours);
+  const isPastWorkdayEnd =
+    getLocalMinutes(now, timeZone) >= preferredHours.endMinutes;
+
+  if (isScheduledWorkday && isPastWorkdayEnd) {
+    const absentAttendance = new TeacherAttendanceModel({
+      tenantId: teacher.tenantId,
+      userId: teacher.userId,
+      teacherName: teacher.userName,
+      employmentType: recruitment.employmentType,
+      salaryType: recruitment.salaryType,
+      attendanceDate: today,
+      timeZone,
+      sessions: [],
+      totalWorkingMinutes: 0,
+      workingHours: "0h 0m",
+      attendanceStatus: "Absent",
+    });
+    try {
+      await absentAttendance.save();
+      return { ...absentAttendance.toObject(), employmentDetails };
+    } catch (error) {
+      if (
+        typeof error === "object" &&
+        error !== null &&
+        "code" in error &&
+        error.code === 11000
+      ) {
+        const concurrentAttendance = await TeacherAttendanceModel.findOne(
+          filter
+        )
+          .lean()
+          .exec();
+        if (concurrentAttendance) {
+          return { ...concurrentAttendance, employmentDetails };
+        }
+      }
+      throw error;
+    }
+  }
+
+  return {
     tenantId: teacher.tenantId,
     userId: teacher.userId,
     teacherName: teacher.userName,
@@ -424,7 +601,236 @@ export const getTodayTeacherAttendance = async (
     sessions: [],
     totalWorkingMinutes: 0,
     workingHours: "0h 0m",
-    attendanceStatus: "Checked Out" as const,
+    attendanceStatus: null,
+    employmentDetails,
+  };
+};
+
+export const getTeacherAttendanceDetailsById = async (
+  requesterSubject: string,
+  tenantId: string | undefined,
+  teacherId: string,
+  period: TeacherAttendancePeriod = "daily",
+  requestedDate?: string
+) => {
+  const requester = await UserModel.findOne({
+    ...getIdentityFilter(requesterSubject),
+    ...(tenantId ? { tenantId } : {}),
+    status: "Active",
+  })
+    .select("tenantId")
+    .lean()
+    .exec();
+
+  if (!requester || !requester.tenantId) {
+    throw forbidden("Authenticated user is not active in this tenant");
+  }
+
+  const { teacher, recruitment, tenant } = await loadTeacherContext(
+    teacherId,
+    requester.tenantId
+  );
+  const timeZone = tenant.timeZone || "UTC";
+  const now = new Date();
+  const referenceDate = requestedDate ?? getAttendanceDate(now, timeZone);
+  const { startDate, endDate } = getPeriodDateRange(period, referenceDate);
+  const preferredHours = parsePreferredHours(recruitment.preferedWorkingHours);
+  const scheduledDays = getScheduledDays(recruitment.availableWorkingDays);
+  const records = await TeacherAttendanceModel.find({
+    tenantId: teacher.tenantId,
+    userId: teacher.userId,
+    attendanceDate: { $gte: startDate, $lte: endDate },
+  })
+    .sort({ attendanceDate: 1 })
+    .lean()
+    .exec();
+  const recordsByDate = new Map<
+    string,
+    (typeof records)[number]
+  >();
+  records.forEach((record) => {
+    recordsByDate.set(record.attendanceDate, record);
+  });
+  const today = getAttendanceDate(now, timeZone);
+  const currentLocalMinutes = getLocalMinutes(now, timeZone);
+
+  const days = getDateRangeDays(startDate, endDate).map((date) => {
+    const weekday = new Date(`${date}T00:00:00.000Z`).getUTCDay();
+    const record = recordsByDate.get(date);
+    const isScheduledWorkday = scheduledDays.has(weekday);
+    const checkInTime = record?.checkInTime;
+    const checkOutTime = record?.checkOutTime;
+    let attendanceStatus: string | null = null;
+
+    if (checkInTime) {
+      attendanceStatus = getCheckInStatus(
+        checkInTime,
+        timeZone,
+        recruitment.preferedWorkingHours
+      );
+    } else if (record?.attendanceStatus === "Absent") {
+      attendanceStatus = "Absent";
+    } else if (!isScheduledWorkday) {
+      attendanceStatus = "Weekly Off";
+    } else if (
+      date < today ||
+      (date === today && currentLocalMinutes >= preferredHours.endMinutes)
+    ) {
+      attendanceStatus = "Absent";
+    }
+
+    const openSessionMinutes =
+      record?.sessions.reduce((total, session) => {
+        if (session.checkOutTime) {
+          return total;
+        }
+        return (
+          total +
+          Math.max(
+            0,
+            Math.floor((now.getTime() - session.checkInTime.getTime()) / 60_000)
+          )
+        );
+      }, 0) ?? 0;
+    const workedMinutes =
+      (record?.totalWorkingMinutes ?? 0) + openSessionMinutes;
+    const expectedMinutes = isScheduledWorkday
+      ? preferredHours.durationMinutes
+      : 0;
+    const isHalfDay =
+      record?.attendanceCategory === "HALF_DAY" ||
+      (recruitment.employmentType !== RecruitmentEmployment.HOURLY &&
+        workedMinutes > 0 &&
+        workedMinutes <= expectedMinutes / 2);
+    const isLate = attendanceStatus === "Late";
+    const isEarlyLogout =
+      isScheduledWorkday &&
+      !!checkOutTime &&
+      getLocalMinutes(checkOutTime, timeZone) < preferredHours.endMinutes;
+    const varianceMinutes = workedMinutes - expectedMinutes;
+
+    return {
+      date,
+      day: new Intl.DateTimeFormat("en-US", {
+        weekday: "long",
+        timeZone: "UTC",
+      }).format(new Date(`${date}T00:00:00.000Z`)),
+      isScheduledWorkday,
+      attendanceStatus,
+      loginTime: checkInTime ? formatClockTime(checkInTime, timeZone) : null,
+      logoutTime: checkOutTime ? formatClockTime(checkOutTime, timeZone) : null,
+      checkInTime: checkInTime ?? null,
+      checkOutTime: checkOutTime ?? null,
+      workedMinutes,
+      workedDuration: formatDuration(workedMinutes),
+      expectedMinutes,
+      expectedDuration: formatDuration(expectedMinutes),
+      varianceMinutes,
+      variance: formatVariance(varianceMinutes),
+      attendanceCategory: record?.attendanceCategory ?? null,
+      isHalfDay,
+      isLate,
+      isEarlyLogout,
+      sessions: record?.sessions ?? [],
+    };
+  });
+
+  const totalWorkingDays = days.filter(
+    (day) => day.isScheduledWorkday
+  ).length;
+  const presentDays = days.filter(
+    (day) =>
+      day.attendanceStatus === "Present" || day.attendanceStatus === "Late"
+  ).length;
+  const absentDays = days.filter(
+    (day) => day.attendanceStatus === "Absent"
+  ).length;
+  const halfDays = days.filter((day) => day.isHalfDay).length;
+  const lateArrivals = days.filter((day) => day.isLate).length;
+  const earlyLogouts = days.filter((day) => day.isEarlyLogout).length;
+  const weeklyOffDays = days.filter(
+    (day) => !day.isScheduledWorkday
+  ).length;
+  const totalWorkingMinutes = days.reduce(
+    (total, day) => total + day.workedMinutes,
+    0
+  );
+  const expectedWorkingMinutes =
+    preferredHours.durationMinutes * totalWorkingDays;
+  const performancePercent =
+    expectedWorkingMinutes > 0
+      ? Math.min(
+          100,
+          Math.round((totalWorkingMinutes / expectedWorkingMinutes) * 100)
+        )
+      : 0;
+  const summary = {
+    totalWorkingDays,
+    presentDays,
+    absentDays,
+    halfDays,
+    lateArrivals,
+    earlyLogouts,
+    weeklyOffDays,
+    totalWorkingMinutes,
+    totalWorkingDuration: formatDuration(totalWorkingMinutes),
+    expectedWorkingMinutes,
+    expectedWorkingDuration: formatDuration(expectedWorkingMinutes),
+    performancePercent,
+  };
+  const dailyDetails = days[0];
+  const latestStatus =
+    [...days].reverse().find((day) => day.attendanceStatus)?.attendanceStatus ??
+    null;
+
+  return {
+    period,
+    startDate,
+    endDate,
+    teacher: {
+      id: teacher.userId,
+      name: teacher.userName,
+      email: teacher.email,
+      profileImage: teacher.profileImage ?? null,
+      status: latestStatus,
+    },
+    employmentDetails: {
+      employmentType: recruitment.employmentType,
+      teachingMode: recruitment.teachingMode ?? [],
+      position: recruitment.position ?? recruitment.positionApplied ?? null,
+      expectedSalary: recruitment.expectedSalary,
+      currency: recruitment.currency ?? null,
+      salaryType: recruitment.salaryType ?? null,
+      preferedWorkingHours: recruitment.preferedWorkingHours,
+      availableWorkingDays: recruitment.availableWorkingDays ?? [],
+      joiningAvailability: recruitment.joiningAvailability ?? null,
+    },
+    attendanceInformation:
+      period === "daily"
+        ? {
+            date: dailyDetails.date,
+            day: dailyDetails.day,
+            attendanceStatus: dailyDetails.attendanceStatus,
+            shiftTiming: recruitment.preferedWorkingHours,
+            loginTime: dailyDetails.loginTime,
+            logoutTime: dailyDetails.logoutTime,
+          }
+        : {
+            period:
+              period === "weekly"
+                ? `${startDate} to ${endDate}`
+                : `${startDate.slice(0, 7)}`,
+            shiftTiming: recruitment.preferedWorkingHours,
+          },
+    attendancePerformance: summary,
+    dayWiseWorkingHours: days,
+    overallWorkingHours: {
+      totalMinutes: totalWorkingMinutes,
+      totalDuration: formatDuration(totalWorkingMinutes),
+      expectedMinutes: expectedWorkingMinutes,
+      expectedDuration: formatDuration(expectedWorkingMinutes),
+      performancePercent,
+    },
   };
 };
 
@@ -467,7 +873,11 @@ export const recordTeacherAttendance = async (
         checkInTime: now,
         checkInTimeLocal: formatLocalTime(now, timeZone),
       }],
-      attendanceStatus: "Checked In",
+      attendanceStatus: getCheckInStatus(
+        now,
+        timeZone,
+        recruitment.preferedWorkingHours
+      ),
     });
     try {
       await attendance.save();
@@ -505,7 +915,11 @@ export const recordTeacherAttendance = async (
       attendance.checkInTimeLocal ?? formatLocalTime(now, timeZone);
     attendance.checkOutTime = undefined;
     attendance.checkOutTimeLocal = undefined;
-    attendance.attendanceStatus = "Checked In";
+    attendance.attendanceStatus = getCheckInStatus(
+      now,
+      timeZone,
+      recruitment.preferedWorkingHours
+    );
     await attendance.save();
     return { attendance };
   }
@@ -519,7 +933,11 @@ export const recordTeacherAttendance = async (
     throw notFound("Check-in is required before check-out");
   }
 
-  attendance.attendanceStatus = "Checked Out";
+  attendance.attendanceStatus = getCheckInStatus(
+    attendance.checkInTime ?? sessions[0].checkInTime,
+    timeZone,
+    recruitment.preferedWorkingHours
+  );
   updateWorkingTotals(attendance, sessions);
   const calculatedPay = calculateAttendancePay(attendance, recruitment);
   attendance.attendanceCategory = calculatedPay.category;
