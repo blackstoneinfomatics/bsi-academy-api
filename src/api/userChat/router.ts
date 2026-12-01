@@ -26,6 +26,13 @@ const register = async (server: Server): Promise<void> => {
         handler: handler.sendMessage,
         description: tenantChatMessages.SEND_MESSAGE,
         tags: ["api", "userChat"],
+        payload: {
+          output: "stream",
+          parse: true,
+          maxBytes: 20 * 1024 * 1024,
+          multipart: { output: "stream" },
+          allow: ["multipart/form-data", "application/json"],
+        },
         // auth: {
         //   strategies: ["jwt"],
         // },

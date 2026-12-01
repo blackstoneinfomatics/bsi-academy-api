@@ -7,7 +7,20 @@ import { clearUserChatService, createChatRoomService,deleteUserChatRoomService,d
 import {UserChatMessageValidation} from  "../../models/userChatMessage";
 import {sendMessageService} from "../../operations/tenantChat";
 import { Query } from "mongoose";
+import { Readable } from "stream";
+import { uploadFileToSharePoint } from "../../shared/sharepoint";
 
+async function streamToBuffer(stream: Readable): Promise<Buffer> {
+  const chunks: any[] = [];
+
+  return new Promise((resolve, reject) => {
+    stream.on("data", (chunk: Buffer | string) => {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    });
+    stream.on("error", reject);
+    stream.on("end", () => resolve(Buffer.concat(chunks)));
+  });
+}
 
 const chatUserSchema = z.object({
   userId: z.string().trim().min(1, "User ID is required"),
@@ -89,7 +102,13 @@ export const SendChatMessageValidation = z.object({
           attachments: true,
         
           replyTo: true
-    })
+    }).extend({
+      attachments: z.union([
+        z.string(),
+        z.instanceof(Readable),
+        z.array(z.union([z.string(), z.instanceof(Readable)])),
+      ]).optional(),
+    }),
 });
 export const getGroupDetailsValidation = z.object({
   params: z.object({
@@ -293,26 +312,99 @@ export default {
   }
 },
 sendMessage: async (request: Request, h: ResponseToolkit) => {
+    let stage = "validation";
     try {
+      const requestPayload = request.payload;
+      console.log("[userChat.sendMessage] Request received", {
+        source: request.params.source,
+        payloadFields:
+          requestPayload && typeof requestPayload === "object"
+            ? Object.keys(requestPayload)
+            : [],
+      });
+
       const parsed = SendChatMessageValidation.safeParse({
         param:request.params,
-        payload: request.payload,
+        payload: requestPayload,
       });
 
       if (!parsed.success) {
-        throwError(parsed.error.errors[0].message, 400);
+        const issues = parsed.error.issues.map((issue) => ({
+          field: issue.path.join(".") || "request",
+          message: issue.message,
+          code: issue.code,
+        }));
+        console.error("[userChat.sendMessage] Validation failed", issues);
+        throwError(
+          issues.map((issue) => `${issue.field}: ${issue.message}`).join(", "),
+          400,
+        );
       }
       
     const payload = parsed?.data?.payload as any;
     const source = parsed?.data?.param.source as any;
+    const attachmentItems: Array<string | Readable> = payload.attachments == null
+      ? []
+      : Array.isArray(payload.attachments)
+        ? payload.attachments
+        : [payload.attachments];
+    const existingAttachments = attachmentItems.filter(
+      (attachment): attachment is string => typeof attachment === "string",
+    );
+    const filesToUpload = attachmentItems.filter(
+      (attachment): attachment is Readable => attachment instanceof Readable,
+    );
+
+    stage = "sharepoint_upload";
+    console.log("[userChat.sendMessage] Attachments identified", {
+      source,
+      attachmentCount: attachmentItems.length,
+      fileCount: filesToUpload.length,
+    });
+
+    const uploadedAttachments = await Promise.all(
+      filesToUpload.map(async (file, index) => {
+        if (!(file instanceof Readable)) {
+          throwError("Each attachment must be an uploaded file", 400);
+        }
+
+        const fileMetadata = file as Readable & {
+          hapi?: { filename?: string };
+          filename?: string;
+        };
+        const fileBuffer = await streamToBuffer(file);
+        const originalName = fileMetadata.hapi?.filename || fileMetadata.filename || "attachment";
+        const fileName = `${Date.now()}_${index}_${originalName}`;
+        console.log("[userChat.sendMessage] Uploading attachment", {
+          attachmentNumber: index + 1,
+          sizeBytes: fileBuffer.length,
+        });
+        const sharePointFile = await uploadFileToSharePoint(fileBuffer, fileName);
+        console.log("[userChat.sendMessage] Attachment uploaded", {
+          attachmentNumber: index + 1,
+        });
+
+        return sharePointFile.fileId;
+      }),
+    );
+    if (payload.attachments != null) {
+      payload.attachments = [...existingAttachments, ...uploadedAttachments];
+    }
 
     let result : any ;
 
+    stage = "message_dispatch";
+    console.log("[userChat.sendMessage] Dispatching message", { source });
      if (source === ChatSource.SUPER_ADMIN) {
       result = await sendMessageService(payload);
     } else {
       result = await sendUserMessageService(payload);
     }
+
+      console.log("[userChat.sendMessage] Message sent", {
+        source,
+        uploadedAttachmentCount: uploadedAttachments.length,
+      });
 
       return h
         .response({
@@ -326,6 +418,14 @@ sendMessage: async (request: Request, h: ResponseToolkit) => {
         .code(200);
 
     } catch (err: any) {
+      console.error("[userChat.sendMessage] Failed", {
+        stage,
+        source: request.params.source,
+        statusCode: err.statusCode || 500,
+        error: err instanceof Error ? err.message : "Unknown error",
+        stack: err instanceof Error ? err.stack : undefined,
+      });
+
       return h
         .response({
           success: false,
