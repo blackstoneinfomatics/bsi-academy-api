@@ -53,6 +53,26 @@ const formatLocalTime = (date: Date, timeZone: string): string => {
 const getIdentityFilter = (subject: string) =>
   Types.ObjectId.isValid(subject) ? { _id: subject } : { userId: subject };
 
+const loadRequesterTenant = async (
+  requesterSubject: string,
+  tenantId?: string
+) => {
+  const requester = await UserModel.findOne({
+    ...getIdentityFilter(requesterSubject),
+    ...(tenantId ? { tenantId } : {}),
+    status: "Active",
+  })
+    .select("tenantId")
+    .lean()
+    .exec();
+
+  if (!requester?.tenantId) {
+    throw forbidden("Authenticated user is not active in this tenant");
+  }
+
+  return requester.tenantId;
+};
+
 const loadTeacherContext = async (
   subject: string,
   tenantId?: string
@@ -476,12 +496,14 @@ const saveAttendanceSalaryRecord = async (
 };
 
 export const getTodayTeacherAttendance = async (
-  subject: string,
-  tenantId?: string,
+  requesterSubject: string,
+  requesterTenantId: string | undefined,
+  teacherId: string,
   period: TeacherAttendancePeriod = "daily"
 ) => {
+  const tenantId = await loadRequesterTenant(requesterSubject, requesterTenantId);
   const { teacher, recruitment, tenant, employmentDetails } =
-    await loadTeacherContext(subject, tenantId);
+    await loadTeacherContext(teacherId, tenantId);
   const timeZone = tenant.timeZone || "UTC";
   const now = new Date();
   const today = getAttendanceDate(now, timeZone);
@@ -613,22 +635,10 @@ export const getTeacherAttendanceDetailsById = async (
   period: TeacherAttendancePeriod = "daily",
   requestedDate?: string
 ) => {
-  const requester = await UserModel.findOne({
-    ...getIdentityFilter(requesterSubject),
-    ...(tenantId ? { tenantId } : {}),
-    status: "Active",
-  })
-    .select("tenantId")
-    .lean()
-    .exec();
-
-  if (!requester || !requester.tenantId) {
-    throw forbidden("Authenticated user is not active in this tenant");
-  }
-
+  const requesterTenantId = await loadRequesterTenant(requesterSubject, tenantId);
   const { teacher, recruitment, tenant } = await loadTeacherContext(
     teacherId,
-    requester.tenantId
+    requesterTenantId
   );
   const timeZone = tenant.timeZone || "UTC";
   const now = new Date();

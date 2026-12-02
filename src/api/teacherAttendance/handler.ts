@@ -11,6 +11,7 @@ const attendanceActionSchema = z.object({
   action: z.enum(["CHECK_IN", "CHECK_OUT"]),
 }).strict();
 const attendancePeriodSchema = z.object({
+  teacherId: z.string().min(1),
   period: z.enum(["daily", "weekly", "monthly"]).optional(),
 }).strict();
 const attendanceDetailsQuerySchema = z.object({
@@ -88,7 +89,7 @@ const handler = {
     const identity = getTeacherIdentity(req.auth.credentials);
     if (!identity) {
       return h
-        .response({ success: false, message: "Authenticated teacher identity is missing" })
+        .response({ success: false, message: "Authenticated user identity is missing" })
         .code(401);
     }
 
@@ -105,6 +106,7 @@ const handler = {
       const attendance = await getTodayTeacherAttendance(
         identity.subject,
         identity.tenantId,
+        parsedQuery.data.teacherId,
         parsedQuery.data.period ?? "daily"
       );
       return h.response({
