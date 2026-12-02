@@ -27,7 +27,7 @@ const register = async (server: Server): Promise<void> => {
         description: tenantChatMessages.SEND_MESSAGE,
         tags: ["api", "userChat"],
         payload: {
-          output: "stream",
+          output: "data",
           parse: true,
           maxBytes: 20 * 1024 * 1024,
           multipart: { output: "stream" },
@@ -38,7 +38,7 @@ const register = async (server: Server): Promise<void> => {
         // },
       },
     },
-     {
+    {
       method: "GET",
       path: "/user/chat-room/{userId}",
       handler: handler.getChatRooms,
@@ -51,7 +51,7 @@ const register = async (server: Server): Promise<void> => {
       },
     },
 
-     {
+    {
       method: "GET",
       path: "/user/chat/{source}/groupuser/{roomId}",
       handler: handler.getTenantUsersByGroup,
@@ -65,8 +65,8 @@ const register = async (server: Server): Promise<void> => {
     },
 
     {
-       method: "PUT",
-       path: "/user/chat-room/{source}/{roomId}",
+      method: "PUT",
+      path: "/user/chat-room/{source}/{roomId}",
       options: {
         handler: handler.updateChatRoom,
         description: tenantChatMessages.ADD_ROOM_MEMBER,
@@ -90,28 +90,28 @@ const register = async (server: Server): Promise<void> => {
       },
     },
 
-     {
-    method: "PUT",
-    path: "/user/chat/{source}/clear",
-    handler: handler.clearChat,
-    options: {
-      description: "Clear chat for current user in a room",
-      tags: ["api", "userChat"],
+    {
+      method: "PUT",
+      path: "/user/chat/{source}/clear",
+      handler: handler.clearChat,
+      options: {
+        description: "Clear chat for current user in a room",
+        tags: ["api", "userChat"],
+      },
     },
-  },
 
-//     {
-//       method: "GET",
-//       path: "/chat-room",
-//       handler: handler.getChatRooms,
-//       options: {
-//         description: tenantChatMessages.GET_CHAT_ROOMS,
-//         tags: ["api", "Chat"],
-//         // auth: {
-//         //   strategies: ["jwt"],
-//         // },
-//       },
-//     },
+    //     {
+    //       method: "GET",
+    //       path: "/chat-room",
+    //       handler: handler.getChatRooms,
+    //       options: {
+    //         description: tenantChatMessages.GET_CHAT_ROOMS,
+    //         tags: ["api", "Chat"],
+    //         // auth: {
+    //         //   strategies: ["jwt"],
+    //         // },
+    //       },
+    //     },
     {
       method: "GET",
       path: "/user/chat/{source}/groups/{roomId}",
@@ -132,33 +132,33 @@ const register = async (server: Server): Promise<void> => {
     },
 
     {
-  method: "GET",
-  path: "/user/chat/{source}/message/{messageId}/seen/{currentUserId}",
-  options: {
-      handler: handler.getSeenUsers,
-      description: "Get users who have seen a specific message",
-     tags: ["api", "userChat"],
-  },
-},
-    {
-    method: "DELETE",
-    path: "/user/chat-room/{roomId}",
-    handler: handler.deleteRoom,
-    options: {
-      description: "Soft delete chat room",
-      tags: ["api", "userChat"],
+      method: "GET",
+      path: "/user/chat/{source}/message/{messageId}/seen/{currentUserId}",
+      options: {
+        handler: handler.getSeenUsers,
+        description: "Get users who have seen a specific message",
+        tags: ["api", "userChat"],
+      },
     },
-  },
+    {
+      method: "DELETE",
+      path: "/user/chat-room/{roomId}",
+      handler: handler.deleteRoom,
+      options: {
+        description: "Soft delete chat room",
+        tags: ["api", "userChat"],
+      },
+    },
 
-  {
-  method: "DELETE",
-  path: "/user/chat/{source}/message/{messageId}/everyone/{userId}",
-  handler: handler.deleteForEveryone,
-  options: {
-      description: "Soft delete message for everyone",
-    tags: ["api", "userChat"],
-  },
-}
+    {
+      method: "DELETE",
+      path: "/user/chat/{source}/message/{messageId}/everyone/{userId}",
+      handler: handler.deleteForEveryone,
+      options: {
+        description: "Soft delete message for everyone",
+        tags: ["api", "userChat"],
+      },
+    }
   ];
   server.route(routes);
 };
