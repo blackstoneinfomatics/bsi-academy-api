@@ -11,7 +11,6 @@ const attendanceActionSchema = z.object({
   action: z.enum(["CHECK_IN", "CHECK_OUT"]),
 }).strict();
 const attendancePeriodSchema = z.object({
-  teacherId: z.string().min(1),
   period: z.enum(["daily", "weekly", "monthly"]).optional(),
 }).strict();
 const attendanceDetailsQuerySchema = z.object({
@@ -106,12 +105,11 @@ const handler = {
       const attendance = await getTodayTeacherAttendance(
         identity.subject,
         identity.tenantId,
-        parsedQuery.data.teacherId,
         parsedQuery.data.period ?? "daily"
       );
       return h.response({
         success: true,
-        message: "Teacher attendance fetched successfully",
+        message: "Teachers' attendance fetched successfully",
         data: attendance,
       }).code(200);
     } catch (error) {

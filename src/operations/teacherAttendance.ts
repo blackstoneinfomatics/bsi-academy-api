@@ -495,13 +495,11 @@ const saveAttendanceSalaryRecord = async (
   }
 };
 
-export const getTodayTeacherAttendance = async (
-  requesterSubject: string,
-  requesterTenantId: string | undefined,
+const getTeacherAttendanceForPeriod = async (
   teacherId: string,
+  tenantId: string,
   period: TeacherAttendancePeriod = "daily"
 ) => {
-  const tenantId = await loadRequesterTenant(requesterSubject, requesterTenantId);
   const { teacher, recruitment, tenant, employmentDetails } =
     await loadTeacherContext(teacherId, tenantId);
   const timeZone = tenant.timeZone || "UTC";
@@ -626,6 +624,51 @@ export const getTodayTeacherAttendance = async (
     attendanceStatus: null,
     employmentDetails,
   };
+};
+
+export const getTodayTeacherAttendance = async (
+  requesterSubject: string,
+  requesterTenantId: string | undefined,
+  period: TeacherAttendancePeriod = "daily"
+) => {
+  const tenantId = await loadRequesterTenant(requesterSubject, requesterTenantId);
+  const teachers = await UserModel.find({
+    tenantId,
+    role: "TEACHER",
+    status: "Active",
+  })
+    .select("userId")
+    .lean()
+    .exec();
+  const teacherIds = teachers
+    .map((teacher) => teacher.userId)
+    .filter(
+      (teacherId): teacherId is string =>
+        typeof teacherId === "string" && teacherId.length > 0
+    );
+  if (teacherIds.length === 0) {
+    return [];
+  }
+
+  const approvedTeachers = await RecruitmentModel.find({
+    tenantId,
+    candidateId: { $in: teacherIds },
+    applicationStatus: "APPROVED",
+  })
+    .select("candidateId")
+    .lean()
+    .exec();
+  const approvedTeacherIds = new Set(
+    approvedTeachers.map((teacher) => teacher.candidateId)
+  );
+
+  return Promise.all(
+    teacherIds
+      .filter((teacherId) => approvedTeacherIds.has(teacherId))
+      .map((teacherId) =>
+        getTeacherAttendanceForPeriod(teacherId, tenantId, period)
+      )
+  );
 };
 
 export const getTeacherAttendanceDetailsById = async (

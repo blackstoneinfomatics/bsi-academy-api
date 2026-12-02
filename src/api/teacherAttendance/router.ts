@@ -10,11 +10,10 @@ const register = async (server: Server): Promise<void> => {
       options: {
         handler: handler.getToday,
         description:
-          "Get a teacher's attendance by period, including status and employment details",
+          "Get attendance by period for all active teachers in the authenticated user's tenant",
         tags: ["api", "teacher", "attendance"],
         validate: {
           query: Joi.object({
-            teacherId: Joi.string().required(),
             period: Joi.string()
               .valid("daily", "weekly", "monthly")
               .default("daily"),
