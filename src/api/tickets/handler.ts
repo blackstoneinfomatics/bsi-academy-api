@@ -106,10 +106,11 @@ const parseJsonField = (value: unknown): unknown => {
 };
 
 async function streamToBuffer(stream: Readable): Promise<Buffer> {
-  const chunks: Buffer[] = [];
+  const chunks: Uint8Array[] = [];
 
   for await (const chunk of stream) {
-    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    chunks.push(new Uint8Array(buffer));
   }
 
   return Buffer.concat(chunks);
@@ -129,19 +130,17 @@ async function uploadTicketAttachments(
       filename?: string;
     };
     const fileName = (metadata.hapi?.filename || metadata.filename || "").trim();
-    const mimeType = metadata.hapi?.headers?.["content-type"] || "application/octet-stream";
+    const mimeType =
+      metadata.hapi?.headers?.["content-type"] || "application/octet-stream";
 
     if (!fileName || fileName.length > 255) {
-      throw badRequest("Attachment file names must be between 1 and 255 characters");
+      throw badRequest(
+        "Attachment file names must be between 1 and 255 characters",
+      );
     }
 
     const safeFileName = fileName.replace(/[\\/:*?"<>|]/g, "_");
-    const validatedMimeType = z
-      .string()
-      .trim()
-      .regex(/^[\w.+-]+\/[\w.+-]+$/)
-      .max(100)
-      .safeParse(mimeType);
+    const validatedMimeType = attachmentSchema.shape.mimeType.safeParse(mimeType);
     if (!validatedMimeType.success) {
       throw badRequest("Attachment file type is invalid");
     }
@@ -150,6 +149,9 @@ async function uploadTicketAttachments(
       await streamToBuffer(file),
       `ticket-${Date.now()}-${index + 1}-${safeFileName}`,
     );
+    if (!uploadedFile.fileId) {
+      throw new Error("SharePoint upload did not return a file ID");
+    }
 
     uploadedAttachments.push({
       fileName,
