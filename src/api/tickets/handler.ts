@@ -1,6 +1,7 @@
 import { badRequest } from "@hapi/boom";
 import type { Request, ResponseToolkit } from "@hapi/hapi";
 import { Readable } from "stream";
+import { randomUUID } from "crypto";
 import { z } from "zod";
 import { uploadFileToSharePoint } from "../../shared/sharepoint";
 import {
@@ -31,6 +32,20 @@ const attachmentSchema = z
         "Attachments must use the SharePoint file-view route",
       ),
     mimeType: z.string().trim().regex(/^[\w.+-]+\/[\w.+-]+$/).max(100),
+  })
+  .strict();
+
+const base64AttachmentSchema = z
+  .object({
+    fileName: z.string().trim().min(1).max(255),
+    mimeType: z.string().trim().regex(/^[\w.+-]+\/[\w.+-]+$/).max(100),
+    contentBase64: z
+      .string()
+      .regex(
+        /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/,
+        "Attachment content must be standard base64",
+      )
+      .min(4),
   })
   .strict();
 
@@ -116,6 +131,33 @@ async function streamToBuffer(stream: Readable): Promise<Buffer> {
   return Buffer.concat(chunks);
 }
 
+async function uploadTicketAttachment(
+  fileName: string,
+  mimeType: string,
+  fileBuffer: Buffer,
+  index: number,
+): Promise<z.output<typeof attachmentSchema>> {
+  const safeFileName = fileName.replace(/[\\/:*?"<>|]/g, "_");
+  const validatedMimeType = attachmentSchema.shape.mimeType.safeParse(mimeType);
+  if (!validatedMimeType.success) {
+    throw badRequest("Attachment file type is invalid");
+  }
+
+  const uploadedFile = await uploadFileToSharePoint(
+    fileBuffer,
+    `ticket-${randomUUID()}-${index + 1}-${safeFileName}`,
+  );
+  if (!uploadedFile.fileId) {
+    throw new Error("SharePoint upload did not return a file ID");
+  }
+
+  return {
+    fileName,
+    fileUrl: `/files/view/${uploadedFile.fileId}`,
+    mimeType: validatedMimeType.data,
+  };
+}
+
 async function uploadTicketAttachments(
   files: Readable[],
 ): Promise<z.output<typeof attachmentSchema>[]> {
@@ -139,25 +181,41 @@ async function uploadTicketAttachments(
       );
     }
 
-    const safeFileName = fileName.replace(/[\\/:*?"<>|]/g, "_");
-    const validatedMimeType = attachmentSchema.shape.mimeType.safeParse(mimeType);
-    if (!validatedMimeType.success) {
-      throw badRequest("Attachment file type is invalid");
-    }
-
-    const uploadedFile = await uploadFileToSharePoint(
-      await streamToBuffer(file),
-      `ticket-${Date.now()}-${index + 1}-${safeFileName}`,
+    uploadedAttachments.push(
+      await uploadTicketAttachment(
+        fileName,
+        mimeType,
+        await streamToBuffer(file),
+        index,
+      ),
     );
-    if (!uploadedFile.fileId) {
-      throw new Error("SharePoint upload did not return a file ID");
+  }
+
+  return uploadedAttachments;
+}
+
+async function uploadBase64TicketAttachments(
+  attachments: z.output<typeof base64AttachmentSchema>[],
+): Promise<z.output<typeof attachmentSchema>[]> {
+  const uploadedAttachments: z.output<typeof attachmentSchema>[] = [];
+
+  for (const [index, attachment] of attachments.entries()) {
+    const fileBuffer = Buffer.from(attachment.contentBase64, "base64");
+    if (
+      fileBuffer.length === 0 ||
+      fileBuffer.toString("base64") !== attachment.contentBase64
+    ) {
+      throw badRequest("Attachment content must be valid, non-empty base64");
     }
 
-    uploadedAttachments.push({
-      fileName,
-      fileUrl: `/files/view/${uploadedFile.fileId}`,
-      mimeType: validatedMimeType.data,
-    });
+    uploadedAttachments.push(
+      await uploadTicketAttachment(
+        attachment.fileName,
+        attachment.mimeType,
+        fileBuffer,
+        index,
+      ),
+    );
   }
 
   return uploadedAttachments;
@@ -176,20 +234,44 @@ export default {
     const files = attachmentItems.filter(
       (attachment): attachment is Readable => attachment instanceof Readable,
     );
-    const existingAttachments = attachmentItems.filter(
-      (attachment) => !(attachment instanceof Readable),
+    const base64Items = attachmentItems.filter(
+      (attachment) =>
+        typeof attachment === "object" &&
+        attachment !== null &&
+        "contentBase64" in attachment,
     );
+    const existingAttachments = attachmentItems.filter(
+      (attachment) =>
+        !(attachment instanceof Readable) && !base64Items.includes(attachment),
+    );
+    const base64Result = z
+      .array(base64AttachmentSchema)
+      .max(10)
+      .safeParse(base64Items);
+    if (!base64Result.success) {
+      throw badRequest(
+        base64Result.error.issues[0]?.message || "Invalid base64 attachment",
+      );
+    }
 
     const input = parse(createSchema, {
       ...rawPayload,
       attachments: existingAttachments,
     });
 
-    if ((input.attachments?.length || 0) + files.length > 10) {
+    if (
+      (input.attachments?.length || 0) +
+        files.length +
+        base64Result.data.length >
+      10
+    ) {
       throw badRequest("A ticket can have at most 10 attachments");
     }
 
-    const uploadedAttachments = await uploadTicketAttachments(files);
+    const uploadedAttachments = [
+      ...(await uploadTicketAttachments(files)),
+      ...(await uploadBase64TicketAttachments(base64Result.data)),
+    ];
     const result = await createTicket(credentials(req), {
       ...input,
       attachments: [...(input.attachments || []), ...uploadedAttachments],

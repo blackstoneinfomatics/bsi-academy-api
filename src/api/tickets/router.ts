@@ -11,7 +11,7 @@ const register = async (server: Server): Promise<void> => {
         auth: "jwt",
         tags: ["api", "tickets"],
         description:
-          "Raise a ticket with optional JSON attachments or multipart file uploads saved to SharePoint",
+          "Raise a ticket with optional SharePoint references, JSON base64 attachments, or multipart file uploads",
         payload: {
           parse: true,
           output: "data",
