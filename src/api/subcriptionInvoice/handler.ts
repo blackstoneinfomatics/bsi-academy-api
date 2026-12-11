@@ -11,6 +11,17 @@ import {
 } from "../../operations/subcriptionInvoice";
 import { subscriptionInvoiceMessages } from "../../config/messages";
 import { throwError } from "../../helpers/throwError";
+import {
+  separateAttachmentInputs,
+  uploadAttachmentsToSharePoint,
+} from "../../shared/sharepointAttachments";
+
+const formNumber = (value: unknown) => {
+  if (value === undefined || value === null || value === "") {
+    return undefined;
+  }
+  return typeof value === "number" ? value : Number(value);
+};
 
 export const createSubscriptionInvoiceValidation = z.object({
   payload: SubscriptionInvoiceBaseValidation.pick({
@@ -95,16 +106,48 @@ export const getSubscriptionInvoicesValidation = z.object({
 export default {
   createSubscriptionInvoice: async (request: Request, h: ResponseToolkit) => {
     try {
+      const rawPayload = (request.payload || {}) as Record<string, unknown>;
+      const attachmentInputs = separateAttachmentInputs(rawPayload.attachments);
+
+      if (attachmentInputs.invalid) {
+        return h.response({
+          success: false,
+          message: "Attachments must be files or HTTPS URLs",
+        }).code(400);
+      }
+
       const parsed = createSubscriptionInvoiceValidation.safeParse({
-        payload: request.payload,
+        payload: {
+          ...rawPayload,
+          paymentTerms: formNumber(rawPayload.paymentTerms),
+          discountAmount: formNumber(rawPayload.discountAmount),
+          subtotal: formNumber(rawPayload.subtotal),
+          taxAmount: formNumber(rawPayload.taxAmount),
+          totalAmount: formNumber(rawPayload.totalAmount),
+          nextReminderDate:
+            rawPayload.nextReminderDate === ""
+              ? undefined
+              : rawPayload.nextReminderDate,
+          attachments: attachmentInputs.urls,
+        },
       });
 
       if (!parsed.success) {
         throwError(parsed.error.errors[0].message, 400);
       }
 
+      const uploadedAttachmentUrls = await uploadAttachmentsToSharePoint(
+        attachmentInputs.files,
+        "[subscriptionInvoice.create]",
+      );
       const result = await createSubscriptionInvoice(
-        parsed.data?.payload as any,
+        {
+          ...parsed.data?.payload,
+          attachments: [
+            ...attachmentInputs.urls,
+            ...uploadedAttachmentUrls,
+          ],
+        } as any,
         parsed.data?.payload.tenantId as string,
       );
 

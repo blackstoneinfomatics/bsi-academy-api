@@ -12,6 +12,13 @@ const register = async (server: Server): Promise<void> => {
         handler: handler.createSubscriptionInvoice,
         description: subscriptionInvoiceMessages.CREATE,
         tags: ["api", "subscription-invoice"],
+        payload: {
+          parse: true,
+          output: "stream",
+          multipart: { output: "stream" },
+          allow: ["application/json", "multipart/form-data"],
+          maxBytes: 50 * 1024 * 1024,
+        },
         // auth: {
         //   strategies: ["jwt"],
         // },

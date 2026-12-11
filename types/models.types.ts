@@ -2415,6 +2415,7 @@ export interface ITenantCreate {
   street: string;
   country?: string;
   companyRegistrationCertificate?: string;
+  gstCertificate?: string;
   addressProof?: string;
   plan?: string;
   activeLicense?: object;

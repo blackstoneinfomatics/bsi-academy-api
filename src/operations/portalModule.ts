@@ -1466,8 +1466,8 @@ export const getTenantConfig = async (
 
 // Module (Parent)
 
-// Adds a Custom module into the tenant's existing config and enables it -
-// the config document itself must already exist (seeded at subscription time).
+// Adds a Custom module into a tenant portal config, creating the config if
+// necessary for an existing tenant portal.
 export const addTenantModule = async (
   payload: AddTenantModuleInput
 ): Promise<ITenantPortalConfig> => {
@@ -1532,7 +1532,11 @@ export const updateTenantModuleAccess = async (
 
   await validateTenantExists(payload.tenantId);
 
-  const config = await getTenantAccessConfig(payload.tenantId, payload.portalId);
+  const config = await findOrCreateActiveConfig(
+    payload.tenantId,
+    payload.portalId,
+    payload.updatedBy
+  );
   let module = config.modules.find(
     (item) => item.moduleId === moduleId && !item.deletedAt
   );
@@ -1562,6 +1566,12 @@ export const updateTenantModuleAccess = async (
   config.markModified("modules");
 
   await config.save();
+  console.info("[updateTenantModuleAccess] persisted", {
+    tenantId: payload.tenantId,
+    portalId: payload.portalId,
+    moduleId,
+    isEnabled: module.isEnabled,
+  });
 
   return config;
 };

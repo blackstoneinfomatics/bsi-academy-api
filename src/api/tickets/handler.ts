@@ -1,6 +1,8 @@
 import { badRequest } from "@hapi/boom";
 import type { Request, ResponseToolkit } from "@hapi/hapi";
+import { Readable } from "stream";
 import { z } from "zod";
+import { uploadFileToSharePoint } from "../../shared/sharepoint";
 import {
   acknowledgeTicket,
   createTicket,
@@ -91,10 +93,105 @@ const parse = <S extends z.ZodTypeAny>(
 const credentials = (req: Request): unknown => req.auth.credentials;
 const ticketId = (req: Request): string => parse(idSchema, req.params).ticketId;
 
+const parseJsonField = (value: unknown): unknown => {
+  if (typeof value !== "string") {
+    return value;
+  }
+
+  try {
+    return JSON.parse(value);
+  } catch {
+    return value;
+  }
+};
+
+async function streamToBuffer(stream: Readable): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+
+  for await (const chunk of stream) {
+    chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+  }
+
+  return Buffer.concat(chunks);
+}
+
+async function uploadTicketAttachments(
+  files: Readable[],
+): Promise<z.output<typeof attachmentSchema>[]> {
+  const uploadedAttachments: z.output<typeof attachmentSchema>[] = [];
+
+  for (const [index, file] of files.entries()) {
+    const metadata = file as Readable & {
+      hapi?: {
+        filename?: string;
+        headers?: { "content-type"?: string };
+      };
+      filename?: string;
+    };
+    const fileName = (metadata.hapi?.filename || metadata.filename || "").trim();
+    const mimeType = metadata.hapi?.headers?.["content-type"] || "application/octet-stream";
+
+    if (!fileName || fileName.length > 255) {
+      throw badRequest("Attachment file names must be between 1 and 255 characters");
+    }
+
+    const safeFileName = fileName.replace(/[\\/:*?"<>|]/g, "_");
+    const validatedMimeType = z
+      .string()
+      .trim()
+      .regex(/^[\w.+-]+\/[\w.+-]+$/)
+      .max(100)
+      .safeParse(mimeType);
+    if (!validatedMimeType.success) {
+      throw badRequest("Attachment file type is invalid");
+    }
+
+    const uploadedFile = await uploadFileToSharePoint(
+      await streamToBuffer(file),
+      `ticket-${Date.now()}-${index + 1}-${safeFileName}`,
+    );
+
+    uploadedAttachments.push({
+      fileName,
+      fileUrl: `/files/view/${uploadedFile.fileId}`,
+      mimeType: validatedMimeType.data,
+    });
+  }
+
+  return uploadedAttachments;
+}
+
 export default {
   async create(req: Request, h: ResponseToolkit) {
-    const input = parse(createSchema, req.payload);
-    const result = await createTicket(credentials(req), input);
+    const rawPayload = (req.payload || {}) as Record<string, unknown>;
+    const rawAttachments = parseJsonField(rawPayload.attachments);
+    const attachmentItems =
+      rawAttachments == null
+        ? []
+        : Array.isArray(rawAttachments)
+          ? rawAttachments
+          : [rawAttachments];
+    const files = attachmentItems.filter(
+      (attachment): attachment is Readable => attachment instanceof Readable,
+    );
+    const existingAttachments = attachmentItems.filter(
+      (attachment) => !(attachment instanceof Readable),
+    );
+
+    const input = parse(createSchema, {
+      ...rawPayload,
+      attachments: existingAttachments,
+    });
+
+    if ((input.attachments?.length || 0) + files.length > 10) {
+      throw badRequest("A ticket can have at most 10 attachments");
+    }
+
+    const uploadedAttachments = await uploadTicketAttachments(files);
+    const result = await createTicket(credentials(req), {
+      ...input,
+      attachments: [...(input.attachments || []), ...uploadedAttachments],
+    });
     return h
       .response({
         success: true,

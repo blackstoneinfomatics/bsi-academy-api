@@ -27,6 +27,50 @@ import {
   recordSupervisorAttendance,
   SupervisorAttendanceAction,
 } from "../../operations/supervisorAttendance";
+import { Readable } from "stream";
+import { uploadFileToSharePoint } from "../../shared/sharepoint";
+
+async function streamToBuffer(stream: Readable): Promise<Buffer> {
+  const chunks: Uint8Array[] = [];
+
+  return new Promise((resolve, reject) => {
+    stream.on("data", (chunk: Buffer | string) =>
+      chunks.push(
+        Uint8Array.from(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)),
+      ),
+    );
+    stream.on("error", reject);
+    stream.on("end", () => resolve(Buffer.concat(chunks)));
+  });
+}
+
+async function uploadTenantFile(
+  file: unknown,
+  fieldName: string,
+): Promise<string | undefined> {
+  if (!file) {
+    return undefined;
+  }
+
+  if (typeof file === "string") {
+    return file;
+  }
+
+  const originalFileName =
+    (file as { hapi?: { filename?: string }; filename?: string }).hapi?.filename ||
+    (file as { filename?: string }).filename;
+
+  if (!originalFileName) {
+    throw new Error("Uploaded tenant file is missing its filename");
+  }
+
+  const fileBuffer = Buffer.isBuffer(file)
+    ? file
+    : await streamToBuffer(file as Readable);
+  const fileName = `${fieldName}-${Date.now()}-${originalFileName}`;
+  const uploadedFile = await uploadFileToSharePoint(fileBuffer, fileName);
+  return uploadedFile.fileId;
+}
 
 // Input Validation for Create a tenant settings
 const createInputValidation = z.object({
@@ -348,54 +392,35 @@ export default {
 
   async createTenant(req: Request, h: ResponseToolkit) {
     const raw: any = req.payload || {};
-    console.log(
-  "PAYLOAD KEYS:",
-  Object.keys(raw)
-);
-
-console.log(
-  "TENANT LOGO:",
-  raw.tenantLogo
-);
-
-console.log(
-  "REG CERT:",
-  raw.companyRegistrationCertificate
-);
-
-console.log(
-  "GST CERT:",
-  raw.gstCertificate
-);
-
-console.log(
-  "ADDRESS PROOF:",
-  raw.addressProof
-);
-console.log("RAW PAYLOAD:", raw);
-const validationPayload = {
-  payload: {
-    ...raw,
-
-    tenantLogo:
-      raw.tenantLogo?.hapi?.filename || "",
-
-    companyRegistrationCertificate:
-      raw.companyRegistrationCertificate?.hapi?.filename || "",
-
-    gstCertificate:
-      raw.gstCertificate?.hapi?.filename || "",
-
-    addressProof:
-      raw.addressProof?.hapi?.filename || "",
-  },
-};
-
-console.log("VALIDATION PAYLOAD:", validationPayload);
-   const { payload } = createTenantInputValidation.parse(validationPayload); 
+    const validationPayload = {
+      payload: {
+        ...raw,
+        tenantLogo: raw.tenantLogo?.hapi?.filename || raw.tenantLogo?.filename || "",
+        companyRegistrationCertificate:
+          raw.companyRegistrationCertificate?.hapi?.filename ||
+          raw.companyRegistrationCertificate?.filename ||
+          "",
+        gstCertificate:
+          raw.gstCertificate?.hapi?.filename ||
+          raw.gstCertificate?.filename ||
+          "",
+        addressProof:
+          raw.addressProof?.hapi?.filename || raw.addressProof?.filename || "",
+      },
+    };
+    const { payload } = createTenantInputValidation.parse(validationPayload);
+    const [tenantLogo, companyRegistrationCertificate, gstCertificate, addressProof] =
+      await Promise.all([
+        uploadTenantFile(raw.tenantLogo, "tenant-logo"),
+        uploadTenantFile(
+          raw.companyRegistrationCertificate,
+          "company-registration-certificate",
+        ),
+        uploadTenantFile(raw.gstCertificate, "gst-certificate"),
+        uploadTenantFile(raw.addressProof, "address-proof"),
+      ]);
     const {
     tenantName,
-    tenantLogo,
     organizationName,
     phoneNumber,
     mobileNumber,
@@ -412,8 +437,6 @@ console.log("VALIDATION PAYLOAD:", validationPayload);
     postalCode,
     country,
     isBackup,
-    companyRegistrationCertificate,
-    addressProof,
     plan,
     timeZone,
     currency,
@@ -439,6 +462,7 @@ console.log("VALIDATION PAYLOAD:", validationPayload);
       country,
       isBackup,
       companyRegistrationCertificate,
+      gstCertificate,
       addressProof,
       plan,
       timeZone,

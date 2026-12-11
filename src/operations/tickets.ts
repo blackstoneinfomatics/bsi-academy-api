@@ -5,6 +5,7 @@ import type { ITicketAttachment } from "../../types/models.types";
 import ClassScheduleModel from "../models/classShedule";
 import AlStudentModel from "../models/alstudents";
 import { Lookup } from "../models/lookup";
+import RecruitmentModel from "../models/recruitment";
 import RoleAccessModel from "../models/roleacces";
 import StudentModel from "../models/student";
 import TenantModel from "../models/tenants";
@@ -381,10 +382,55 @@ const assignedRecipients = async (
 
   let recipientRole: string;
 
-if (actorRoles.includes("STUDENT")) {
+  if (actorRoles.includes("STUDENT")) {
     recipientRole = "TEACHER";
   } else if (actorRoles.includes("TEACHER")) {
-    recipientRole = "ADMIN";
+    const recruitment = await RecruitmentModel.findOne({
+      tenantId: actor.tenantId,
+      candidateId: actor.userId,
+      applicationStatus: "APPROVED",
+    })
+      .select("supervisor.supervisorId")
+      .lean()
+      .exec();
+    const supervisorId = recruitment?.supervisor?.supervisorId;
+    if (!supervisorId || !Types.ObjectId.isValid(supervisorId)) {
+      throw conflict("No valid supervisor is assigned to this teacher");
+    }
+
+    const supervisorIdentity = Types.ObjectId.isValid(supervisorId)
+      ? [
+          { _id: new Types.ObjectId(supervisorId) },
+          { userId: supervisorId },
+        ]
+      : [{ userId: supervisorId }];
+    const supervisor = await UserModel.findOne({
+      tenantId: actor.tenantId,
+      $or: supervisorIdentity,
+    })
+      .select("userId role status")
+      .lean()
+      .exec();
+    const supervisorRoleValue: unknown = supervisor?.role;
+    const supervisorRoles =
+      typeof supervisorRoleValue === "string"
+        ? [supervisorRoleValue]
+        : Array.isArray(supervisorRoleValue)
+          ? supervisorRoleValue.filter(
+              (role): role is string => typeof role === "string",
+            )
+          : [];
+    if (!supervisor?.userId) {
+      throw conflict("The assigned supervisor account was not found in this tenant");
+    }
+    if (normalized(supervisor.status) !== "ACTIVE") {
+      throw conflict("The assigned supervisor account is inactive");
+    }
+    if (!supervisorRoles.some((role) => normalized(role) === "SUPERVISOR")) {
+      throw conflict("The assigned account does not have the SUPERVISOR role");
+    }
+
+    return { role: "SUPERVISOR", userIds: [supervisor.userId] };
   } else if (actorRoles.includes("ADMIN")) {
     recipientRole = "SUPERADMIN";
   } else if (actorRoles.includes("SUPERADMIN")) {
@@ -762,7 +808,12 @@ export const createTicket = async (
       ticketNumber: `TKT-${uuidv4().slice(0, 6).toUpperCase()}`,
         tenantId: actor.tenantId,
         createdBy: actor.userId,
-        createdByRole: actor.role[0],
+        createdByRole:
+          assignment.role === "SUPERVISOR"
+            ? "TEACHER"
+            : assignment.role === "TEACHER"
+              ? "STUDENT"
+              : actor.role[0],
         recipientRole: assignment.role,
         recipientIds,
         currentAssignedRole: assignment.role,
@@ -1188,6 +1239,33 @@ export const forwardTicket = async (
     throw conflict("Resolved tickets cannot be forwarded");
   }
 
+  let recipientRole = input.recipientRole;
+  const creatorRole = normalized(ticket.createdByRole);
+  if (creatorRole === "TEACHER" || creatorRole === "STUDENT") {
+    const currentRole = normalized(
+      ticket.currentAssignedRole || ticket.recipientRole || "",
+    );
+    if (!actor.role.some((role) => normalized(role) === currentRole)) {
+      throw forbidden("Your role does not match the ticket's current assignment");
+    }
+
+    const firstForwardRole =
+      creatorRole === "TEACHER" ? "SUPERVISOR" : "TEACHER";
+    const nextRole =
+      currentRole === firstForwardRole
+        ? "ADMIN"
+        : currentRole === "ADMIN"
+          ? "SUPERADMIN"
+          : null;
+    if (!nextRole) {
+      throw conflict("This ticket cannot be forwarded further");
+    }
+    if (normalized(input.recipientRole) !== nextRole) {
+      throw badRequest(`This ticket must be forwarded to ${nextRole}`);
+    }
+    recipientRole = nextRole;
+  }
+
   const recipientIds = [...new Set(input.recipientIds)];
 
   if (
@@ -1200,6 +1278,37 @@ export const forwardTicket = async (
     );
   }
 
+  if (creatorRole === "TEACHER" || creatorRole === "STUDENT") {
+    const rolePattern = roleMatcher(recipientRole);
+    const recipientQuery = {
+      userId: { $in: recipientIds },
+      status: { $regex: /^active$/i },
+      role: { $in: [rolePattern] },
+      ...(recipientRole === "SUPERADMIN" ? {} : { tenantId: actor.tenantId }),
+    };
+    const [users, trialMembers] = await Promise.all([
+      UserModel.find(recipientQuery).select("userId role").lean().exec(),
+      TrialMemberModel.find(recipientQuery)
+        .select("userId role")
+        .lean()
+        .exec(),
+    ]);
+    const eligibleRecipientIds = new Set(
+      [...users, ...trialMembers]
+        .filter((recipient) =>
+          recipient.role.some(
+            (role) => normalized(role) === normalized(recipientRole),
+          ),
+        )
+        .map((recipient) => recipient.userId),
+    );
+    if (recipientIds.some((id) => !eligibleRecipientIds.has(id))) {
+      throw badRequest(
+        `All recipients must be active users with the ${recipientRole} role`,
+      );
+    }
+  }
+
   const updated = await TicketModel.findOneAndUpdate(
     {
       ticketNumber: ticket.ticketNumber,
@@ -1209,9 +1318,9 @@ export const forwardTicket = async (
     },
     {
       $set: {
-        recipientRole: input.recipientRole,
+        recipientRole,
         recipientIds,
-        currentAssignedRole: input.recipientRole,
+        currentAssignedRole: recipientRole,
         currentAssignedTo: recipientIds,
         status: TICKET_STATUSES.FORWARDED,
       },
@@ -1219,7 +1328,7 @@ export const forwardTicket = async (
         history: buildHistoryEvent(
           "FORWARDED",
           actor,
-          input.recipientRole,
+          recipientRole,
           recipientIds,
           input.message,
         ),

@@ -30,8 +30,8 @@ const register = async (server: Server): Promise<void> => {
 
     payload: {
       parse: true,
-      multipart: true,
       output: 'stream',
+      multipart: { output: 'stream' },
       allow: 'multipart/form-data',
       maxBytes: 15 * 1024 * 1024,
     },

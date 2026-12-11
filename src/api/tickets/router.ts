@@ -10,7 +10,15 @@ const register = async (server: Server): Promise<void> => {
         handler: handler.create,
         auth: "jwt",
         tags: ["api", "tickets"],
-        description: "Raise a ticket",
+        description:
+          "Raise a ticket with optional JSON attachments or multipart file uploads saved to SharePoint",
+        payload: {
+          parse: true,
+          output: "data",
+          multipart: { output: "stream" },
+          allow: ["application/json", "multipart/form-data"],
+          maxBytes: 50 * 1024 * 1024,
+        },
       },
     },
     {

@@ -357,6 +357,7 @@ export const handleUnmatchedPortals = async (
       tenantId,
       subscriptionId,
       status: PortalStatus.ACTIVE,
+      portalType: { $ne: PortalType.CUSTOM },
       deletedAt: null,
     });
 
@@ -462,7 +463,7 @@ const mergeModules = (
 
       orderNo: master.order,
 
-      isEnabled: master.isEnabled ?? true,
+      isEnabled: tenant?.isEnabled ?? master.isEnabled ?? true,
 
       features: mergeFeatures(master.features, tenant?.features || [], plan),
 
@@ -504,7 +505,7 @@ const mergeFeatures = (
       featureStatus:
         PortalStatus[master.status?.toUpperCase() as keyof typeof PortalStatus],
 
-      isEnabled: master.isEnabled ?? true,
+      isEnabled: tenant?.isEnabled ?? master.isEnabled ?? true,
 
       createdAt: tenant?.createdAt || new Date(),
       updatedAt: new Date(),
@@ -542,7 +543,7 @@ const mergeChildren = (
       childModuleStatus:
         PortalStatus[master.status?.toUpperCase() as keyof typeof PortalStatus],
 
-      isEnabled: master.isEnabled ?? true,
+      isEnabled: tenant?.isEnabled ?? master.isEnabled ?? true,
 
       features: mergeFeatures(
         master.features,
@@ -624,6 +625,16 @@ export const createCustomTenantPortalService = async (payload: any) => {
     });
 
     await newTenantPortal.save();
+
+    await TenantPortalConfig.create({
+      tenantId: newTenantPortal.tenantId,
+      portalId: newTenantPortal.portalId,
+      tenantPortalId: newTenantPortal._id,
+      modules: [],
+      createdBy: payload.createdBy,
+      updatedBy: null,
+      deletedAt: null,
+    });
 
     return newTenantPortal;
   } catch (error: any) {
@@ -881,7 +892,7 @@ export const getTenantPortalAccessService = async (
     return;
   }
 
-  // 2. TRIAL tenant: return trial access without portal lookup
+  // TRIAL tenant: return trial access without portal lookup
   if (tenantDetail.status?.toLocaleUpperCase() === "TRIAL") {
     return {
       tenantId,
@@ -892,7 +903,7 @@ export const getTenantPortalAccessService = async (
     };
   }
 
-  // 3. Only ACTIVE tenants can load portal-based access
+  // Only ACTIVE tenants can load portal-based access
   if (tenantDetail.status?.toLocaleUpperCase() !== "ACTIVE") {
     throwError(
       `Tenant "${tenantId}" is not active`,
@@ -901,7 +912,7 @@ export const getTenantPortalAccessService = async (
     return;
   }
 
-  // 4. Find the matching active portal
+  // Find the matching active portal
   const tenantPortalData = await tenantPortal.findOne({
     tenantId,
     portalName: roleName.trim(),
@@ -918,7 +929,7 @@ export const getTenantPortalAccessService = async (
     return;
   }
 
-  // 5. Find portal configuration
+  // Find portal configuration
   const tenantPortalConfig = await TenantPortalConfig.findOne({
     tenantId,
     tenantPortalId: tenantPortalData._id,
@@ -933,7 +944,7 @@ export const getTenantPortalAccessService = async (
     return;
   }
 
-  // 6. Build the portal access response
+  // Build the portal access response from the saved configuration.
   const modules = (tenantPortalConfig.modules || []).map((module) => ({
     moduleId: module.moduleId,
     moduleName: module.moduleName,
