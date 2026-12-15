@@ -3,6 +3,22 @@ import { IOtherEmployee } from "../../types/models.types";
 import { z } from "zod";
 import { commonMessages } from "../config/messages";
 
+const parseNumber = (value: unknown) =>
+    typeof value === "string"
+        ? value.trim() === ""
+            ? Number.NaN
+            : Number(value)
+        : value;
+
+const requiredNumberSchema = z.preprocess(parseNumber, z.number());
+const optionalNumberSchema = z.preprocess(
+    (value) =>
+        typeof value === "string" && value.trim() === ""
+            ? undefined
+            : parseNumber(value),
+    z.number().optional(),
+);
+
 const otherEmployeeSchema = new Schema<IOtherEmployee>(
     {
     tenantId: { type: String, required: true },
@@ -107,10 +123,22 @@ const otherEmployeeSchema = new Schema<IOtherEmployee>(
         type: Number,
         required: false    
     },
+    emergencyContact: { type: String, required: false },
+    idType: { type: String, required: false },
+    idProof: { type: String, required: false },
+    educationalCertificate: { type: String, required: false },
+    experienceCertificate: { type: String, required: false },
+    governmentIdProof: { type: String, required: false },
+    addressProof: { type: String, required: false },
+    bankDetails: { type: String, required: false },
+    maritalStatus: { type: String, required: false },
+    bloodGroup: { type: String, required: false },
+    employmentType: { type: String, required: false },
+    salaryType: { type: String, required: false },
     relationshipWithEmployee:
     {
         type: String,
-        required: true, 
+        required: false,
     },
     address:
     {
@@ -158,7 +186,7 @@ const otherEmployeeSchema = new Schema<IOtherEmployee>(
     currency:
     {
     type: String,
-    required: true, 
+    required: false,
     },
     expectedSalary:
     {
@@ -177,7 +205,7 @@ const otherEmployeeSchema = new Schema<IOtherEmployee>(
     },
     resume:
     {
-    type: Buffer,
+    type: Schema.Types.Mixed,
     required: false,
     },
     status:
@@ -253,43 +281,33 @@ export const generateOtherEmployeeId = async (
         firstName: z.string().min(3),
         lastName: z.string().min(1),
         email: z.string().email(),
-        phoneNumber:z.preprocess(
-            (val) => (typeof val === "string" ? parseInt(val, 10) : val), 
-            z.number()
-          ),
+        phoneNumber: requiredNumberSchema,
         nationality: z.string(),
         country:z.string(),
         city: z.string(),
         dateOfBirth:z.string(),
         gender: z.string(),
-        residentialAddress: z.string(),
         higherQualification: z.string(),
-        universityName: z.string(),
-        previousJob: z.string(),
-        experience: z.preprocess(
-            (val) => (typeof val === "string" ? parseInt(val, 10) : val), 
-            z.number()
-          ),
-        bankName: z.string(),
-        accountNumber: z.preprocess(
-            (val) => (typeof val === "string" ? parseInt(val, 10) : val), 
-            z.number()
-          ),
-        bankCode: z.string(),
-        passportNumber: z.string(),
+        experience: optionalNumberSchema,
+        accountNumber: optionalNumberSchema,
         languagesKnown: z.string(),
-        emergencyContactNumber: z.preprocess(
-            (val) => (typeof val === "string" ? parseInt(val, 10) : val), 
-            z.number()
-          ),
-        relationshipWithEmployee: z.string(),
+        emergencyContactNumber: optionalNumberSchema,
+        emergencyContact: z.string().optional(),
+        idType: z.string().optional(),
+        idProof: z.string().optional(),
+        educationalCertificate: z.string().optional(),
+        experienceCertificate: z.string().optional(),
+        governmentIdProof: z.string().optional(),
+        addressProof: z.string().optional(),
+        bankDetails: z.string().optional(),
+        maritalStatus: z.string().optional(),
+        bloodGroup: z.string().optional(),
+        employmentType: z.string().optional(),
+        salaryType: z.string().optional(),
         address: z.string(),
         designation: z.string(),
         department: z.string(),
-        preferedWorkingHours: z.preprocess(
-            (val) => (typeof val === "string" ? parseInt(val, 10) : val), 
-            z.number()
-          ),
+        preferedWorkingHours: requiredNumberSchema,
         preferedShiftFrom: z.string().regex(/^([01][0-9]|2[0-3]):[0-5][0-9]$/, "Time must be in 24-hour format HH:MM"),
         preferedShiftTo: z.string().regex(/^([01][0-9]|2[0-3]):[0-5][0-9]$/, "Time must be in 24-hour format HH:MM"),
         comments: z.string(),
@@ -297,11 +315,7 @@ export const generateOtherEmployeeId = async (
         applicationDate:  z.string().refine((val) => !isNaN(Date.parse(val)), {
             message: commonMessages.INVALID_DATE_FORMAT,
           }).transform((val) => new Date(val)),
-        currency: z.string(),
-        expectedSalary: z.preprocess(
-            (val) => (typeof val === "string" ? parseInt(val, 10) : val), 
-            z.number()
-          ),
+        expectedSalary: requiredNumberSchema,
         applicationStatus: z.string(),
         preferedWorkingDays: z.string().optional(),
         status: z.string(),

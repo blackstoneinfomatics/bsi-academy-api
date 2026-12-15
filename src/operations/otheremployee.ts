@@ -51,6 +51,39 @@ otherempdetails.preferedShiftTo = preffredToTime;
            await savedOtherEmployee.save();
          }
 
+         if (existingEmployee) {
+           let hasDocumentUpdates = false;
+           if (payload.resume !== undefined) {
+             savedOtherEmployee.resume = payload.resume;
+             hasDocumentUpdates = true;
+           }
+           if (payload.educationalCertificate !== undefined) {
+             savedOtherEmployee.educationalCertificate =
+               payload.educationalCertificate;
+             hasDocumentUpdates = true;
+           }
+           if (payload.experienceCertificate !== undefined) {
+             savedOtherEmployee.experienceCertificate =
+               payload.experienceCertificate;
+             hasDocumentUpdates = true;
+           }
+           if (payload.governmentIdProof !== undefined) {
+             savedOtherEmployee.governmentIdProof = payload.governmentIdProof;
+             hasDocumentUpdates = true;
+           }
+           if (payload.addressProof !== undefined) {
+             savedOtherEmployee.addressProof = payload.addressProof;
+             hasDocumentUpdates = true;
+           }
+           if (payload.bankDetails !== undefined) {
+             savedOtherEmployee.bankDetails = payload.bankDetails;
+             hasDocumentUpdates = true;
+           }
+           if (hasDocumentUpdates) {
+             await savedOtherEmployee.save();
+           }
+         }
+
          if (!savedOtherEmployee.employeeId) {
            throw new Error("Employee ID was not assigned");
          }

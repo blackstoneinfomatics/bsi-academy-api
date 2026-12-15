@@ -1,13 +1,12 @@
 import { ResponseToolkit,Request } from "@hapi/hapi";
 import { z } from "zod";
-import otheremployee, { zodOtherEmployeeSchema } from "../../models/otheremployee";
+import { zodOtherEmployeeSchema } from "../../models/otheremployee";
 import { getOhterEmpCountriesCount, getOhterEmployeeById, saveOtherEmployee, UpdateOtherEmployee } from "../../operations/otheremployee";
-import * as Stream from "stream";
 import { isNil } from "lodash";
 import { forbidden, notFound } from "@hapi/boom";
 import { recruitmentMessages } from "../../config/messages";
 import { Readable } from "stream";
-
+import { uploadFileToSharePoint } from "../../shared/sharepoint";
 
 
 const createEmployeeInputValidation = z.object({
@@ -22,18 +21,18 @@ const createEmployeeInputValidation = z.object({
     city: true,
     dateOfBirth: true,
     gender: true,
-    residentialAddress: true,
     higherQualification: true,
-    universityName: true,
-    previousJob: true,
     experience: true,
-    bankName: true,
     accountNumber: true,
-    bankCode: true,
-    passportNumber: true,
     languagesKnown: true,
     emergencyContactNumber: true,
-    relationshipWithEmployee: true,
+    emergencyContact: true,
+    idType: true,
+    idProof: true,
+    maritalStatus: true,
+    bloodGroup: true,
+    employmentType: true,
+    salaryType: true,
     address: true,
     profileImage: true,
     designation: true,
@@ -43,11 +42,23 @@ const createEmployeeInputValidation = z.object({
     preferedShiftTo: true,
     comments: true,
     applicationDate: true,
-    currency: true,
     expectedSalary: true,
     applicationStatus: true,
     preferedWorkingDays: true,
     status: true
+  }).extend({
+    resume: z.instanceof(Readable).optional(),
+    educationalCertificate: z.instanceof(Readable).optional(),
+    experienceCertificate: z.instanceof(Readable).optional(),
+    governmentIdProof: z.instanceof(Readable).optional(),
+    addressProof: z.instanceof(Readable).optional(),
+    bankDetails: z.instanceof(Readable).optional(),
+    uploadResume: z.instanceof(Readable).optional(),
+    uploadEducationalCertificate: z.instanceof(Readable).optional(),
+    uploadExperienceCertificate: z.instanceof(Readable).optional(),
+    uploadGovernmentIdProof: z.instanceof(Readable).optional(),
+    uploadAddressProof: z.instanceof(Readable).optional(),
+    uploadBankDetails: z.instanceof(Readable).optional(),
   }),
 });
 
@@ -56,9 +67,19 @@ const createEmployeeInputValidation = z.object({
 
 export default {
    async createOtherEmployee (req: Request, h: ResponseToolkit){
-        const { payload } = createEmployeeInputValidation.parse({
-              payload: req.payload,
-            });
+        const validationResult = createEmployeeInputValidation.safeParse({
+          payload: req.payload,
+        });
+        if (!validationResult.success) {
+          return h.response({
+            error: "Invalid employee payload",
+            details: validationResult.error.issues.map((issue) => ({
+              field: issue.path.join("."),
+              message: issue.message,
+            })),
+          }).code(400);
+        }
+        const { payload } = validationResult.data;
         const { tenantId: authTenantId } = z.object({
           tenantId: z.string(),
         }).parse(req.auth.credentials);
@@ -67,11 +88,40 @@ export default {
           return forbidden("Tenant ID does not match the authenticated tenant");
         }
 
-            const rawPayload = req.payload as any;
-    
-            const uploadFileBuffer = rawPayload.uploadResume
-            ? await streamToBuffer(rawPayload.uploadResume)
-            : null;
+        const [
+          resume,
+          educationalCertificate,
+          experienceCertificate,
+          governmentIdProof,
+          addressProof,
+          bankDetails,
+        ] = await Promise.all([
+          uploadEmployeeDocument(
+            payload.uploadResume || payload.resume,
+            "resume",
+          ),
+          uploadEmployeeDocument(
+            payload.uploadEducationalCertificate ||
+              payload.educationalCertificate,
+            "educational-certificate",
+          ),
+          uploadEmployeeDocument(
+            payload.uploadExperienceCertificate || payload.experienceCertificate,
+            "experience-certificate",
+          ),
+          uploadEmployeeDocument(
+            payload.uploadGovernmentIdProof || payload.governmentIdProof,
+            "government-id-proof",
+          ),
+          uploadEmployeeDocument(
+            payload.uploadAddressProof || payload.addressProof,
+            "address-proof",
+          ),
+          uploadEmployeeDocument(
+            payload.uploadBankDetails || payload.bankDetails,
+            "bank-details",
+          ),
+        ]);
 
             return await saveOtherEmployee({  
             tenantId: payload.tenantId,
@@ -84,18 +134,18 @@ export default {
             city: payload.city,
             dateOfBirth: payload.dateOfBirth,
             gender: payload.gender,
-            residentialAddress: payload.residentialAddress,
             higherQualification: payload.higherQualification,
-            universityName: payload.universityName,
-            previousJob: payload.previousJob,
             experience: payload.experience,
-            bankName: payload.bankName,
             accountNumber:payload.accountNumber,
-            bankCode: payload.bankCode,
-            passportNumber: payload.passportNumber,
             languagesKnown: payload.languagesKnown,
             emergencyContactNumber: payload.emergencyContactNumber,
-            relationshipWithEmployee: payload.relationshipWithEmployee,
+            emergencyContact: payload.emergencyContact,
+            idType: payload.idType,
+            idProof: payload.idProof,
+            maritalStatus: payload.maritalStatus,
+            bloodGroup: payload.bloodGroup,
+            employmentType: payload.employmentType,
+            salaryType: payload.salaryType,
             address: payload.address,
             designation: payload.designation,
             department: payload.department,
@@ -105,11 +155,15 @@ export default {
             comments: payload.comments,
             profileImage: payload.profileImage,
             applicationDate: payload.applicationDate,
-            currency: payload.currency,
             expectedSalary: payload.expectedSalary,
             applicationStatus: payload.applicationStatus,
             preferedWorkingDays: payload.preferedWorkingDays,
-            resume: uploadFileBuffer ? uploadFileBuffer : undefined ,
+            resume,
+            educationalCertificate,
+            experienceCertificate,
+            governmentIdProof,
+            addressProof,
+            bankDetails,
             status: payload.status
           }) 
      },
@@ -133,9 +187,19 @@ export default {
 async updateOtherEmployee(req: Request, h: ResponseToolkit) {
   const _id = req.params._id;
 
-  const { payload } = createEmployeeInputValidation.parse({
+  const validationResult = createEmployeeInputValidation.safeParse({
     payload: req.payload,
   });
+  if (!validationResult.success) {
+    return h.response({
+      error: "Invalid employee payload",
+      details: validationResult.error.issues.map((issue) => ({
+        field: issue.path.join("."),
+        message: issue.message,
+      })),
+    }).code(400);
+  }
+  const { payload } = validationResult.data;
 
  const updateData = {
   firstName: payload.firstName,
@@ -146,15 +210,17 @@ async updateOtherEmployee(req: Request, h: ResponseToolkit) {
   dateOfBirth: payload.dateOfBirth,
   country: payload.country,
   city: payload.city,
-  residentialAddress: payload.residentialAddress,
   higherQualification: payload.higherQualification,
-  universityName: payload.universityName,
   languagesKnown: payload.languagesKnown,
-  experience: payload.experience ? String(payload.experience) : undefined,
-  passportNumber: payload.passportNumber,
-  bankName: payload.bankName,
+  emergencyContact: payload.emergencyContact,
+  idType: payload.idType,
+  idProof: payload.idProof,
+  maritalStatus: payload.maritalStatus,
+  bloodGroup: payload.bloodGroup,
+  employmentType: payload.employmentType,
+  salaryType: payload.salaryType,
+  experience: payload.experience !== undefined ? String(payload.experience) : undefined,
   accountNumber: payload.accountNumber,
-  bankCode: payload.bankCode,
 };
 
   Object.keys(updateData).forEach((key) => {
@@ -174,19 +240,45 @@ async updateOtherEmployee(req: Request, h: ResponseToolkit) {
 
 
 }
+async function uploadEmployeeDocument(
+  file: Readable | undefined,
+  documentType: string,
+): Promise<string | undefined> {
+  if (!file) {
+    return undefined;
+  }
+
+  const metadata = file as Readable & {
+    hapi?: { filename?: string };
+    filename?: string;
+  };
+  const originalFileName = metadata.hapi?.filename || metadata.filename;
+  if (!originalFileName) {
+    throw new Error(`Uploaded ${documentType} file is missing its filename`);
+  }
+
+  const safeFileName = originalFileName.replace(/[^a-zA-Z0-9._-]/g, "_");
+  const fileName = `other-employee-${documentType}-${Date.now()}-${safeFileName}`;
+  const fileBuffer = await streamToBuffer(file);
+  const uploadedFile = await uploadFileToSharePoint(fileBuffer, fileName);
+
+  if (!uploadedFile.fileId) {
+    throw new Error(`SharePoint did not return an ID for ${documentType}`);
+  }
+
+  return uploadedFile.fileId;
+}
+
 async function streamToBuffer(stream: Readable): Promise<Buffer> {
-  const chunks: any[] = [];
+  const chunks: Uint8Array[] = [];
 
   return new Promise((resolve, reject) => {
-    stream.on("data", (chunk: any) =>
-      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk))
-    );
-    stream.on("error", (err: any) => reject(err));
+    stream.on("data", (chunk: Buffer | string) => {
+      const bufferChunk = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      chunks.push(Uint8Array.from(bufferChunk));
+    });
+    stream.on("error", reject);
     stream.on("end", () => resolve(Buffer.concat(chunks)));
   });
-
-
-
-  
 }
 
