@@ -1712,6 +1712,7 @@ export interface IOtherEmployee extends Document {
   gender: string;
   residentialAddress?: string;
   higherQualification: string;
+  skills?: string;
   universityName?: string;
   previousJob?: string;
   experience?: string;
@@ -1767,6 +1768,7 @@ export interface IOtherEmployeeCreate {
   dateOfBirth: string;
   gender: string;
   higherQualification: string;
+  skills?: string;
   experience?: number;
   accountNumber?: number;
   languagesKnown: string;

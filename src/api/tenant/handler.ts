@@ -327,8 +327,17 @@ export default {
         message: "Today's tenant attendance fetched successfully",
         data: attendance,
       }).code(200);
-    } catch (error: any) {
-      if (error?.isBoom) {
+    } catch (error: unknown) {
+      if (
+        error instanceof Error &&
+        "isBoom" in error &&
+        error.isBoom === true &&
+        "output" in error &&
+        typeof error.output === "object" &&
+        error.output !== null &&
+        "statusCode" in error.output &&
+        typeof error.output.statusCode === "number"
+      ) {
         return h.response({
           success: false,
           message: error.message,

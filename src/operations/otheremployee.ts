@@ -52,34 +52,38 @@ otherempdetails.preferedShiftTo = preffredToTime;
          }
 
          if (existingEmployee) {
-           let hasDocumentUpdates = false;
+           let hasUpdates = false;
+           if (payload.skills !== undefined) {
+             savedOtherEmployee.skills = payload.skills;
+             hasUpdates = true;
+           }
            if (payload.resume !== undefined) {
              savedOtherEmployee.resume = payload.resume;
-             hasDocumentUpdates = true;
+             hasUpdates = true;
            }
            if (payload.educationalCertificate !== undefined) {
              savedOtherEmployee.educationalCertificate =
                payload.educationalCertificate;
-             hasDocumentUpdates = true;
+             hasUpdates = true;
            }
            if (payload.experienceCertificate !== undefined) {
              savedOtherEmployee.experienceCertificate =
                payload.experienceCertificate;
-             hasDocumentUpdates = true;
+             hasUpdates = true;
            }
            if (payload.governmentIdProof !== undefined) {
              savedOtherEmployee.governmentIdProof = payload.governmentIdProof;
-             hasDocumentUpdates = true;
+             hasUpdates = true;
            }
            if (payload.addressProof !== undefined) {
              savedOtherEmployee.addressProof = payload.addressProof;
-             hasDocumentUpdates = true;
+             hasUpdates = true;
            }
            if (payload.bankDetails !== undefined) {
              savedOtherEmployee.bankDetails = payload.bankDetails;
-             hasDocumentUpdates = true;
+             hasUpdates = true;
            }
-           if (hasDocumentUpdates) {
+           if (hasUpdates) {
              await savedOtherEmployee.save();
            }
          }

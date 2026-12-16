@@ -1,13 +1,51 @@
-import { forbidden, notFound } from "@hapi/boom";
+import { badRequest, forbidden, notFound } from "@hapi/boom";
 import { Types } from "mongoose";
 import SupervisorAttendanceModel, {
   ISupervisorAttendance,
   ISupervisorAttendanceSession,
 } from "../models/supervisorAttendance";
+import OtherEmployeeModel from "../models/otheremployee";
 import TenantModel from "../models/tenants";
 import UserModel from "../models/users";
 
 export type SupervisorAttendanceAction = "CHECK_IN" | "CHECK_OUT";
+type AttendanceStatus =
+  | "Present"
+  | "Half Day"
+  | "Absent"
+  | "In Progress"
+  | null;
+type RecordedAttendanceStatus = Exclude<AttendanceStatus, null>;
+type CheckInStatus = "On Time" | "Late" | "Outside Shift" | null;
+
+type OtherEmployeeAttendanceProfile = {
+  employeeId?: string;
+  preferedShiftFrom?: string;
+  preferedShiftTo?: string;
+  preferedWorkingHours: number;
+  expectedSalary: number;
+  salaryType?: string;
+  preferedWorkingDays?: string;
+  currency?: string;
+};
+
+type EmployeeAttendanceSchedule = OtherEmployeeAttendanceProfile & {
+  shiftStartMinutes: number;
+  shiftEndMinutes: number;
+  scheduledWeekdays: Set<number>;
+};
+
+const CHECK_IN_GRACE_MINUTES = 10;
+
+const weekdayNames = [
+  "Sunday",
+  "Monday",
+  "Tuesday",
+  "Wednesday",
+  "Thursday",
+  "Friday",
+  "Saturday",
+];
 
 const getAttendanceDate = (date: Date, timeZone: string): string => {
   const parts = new Intl.DateTimeFormat("en-CA", {
@@ -20,29 +58,27 @@ const getAttendanceDate = (date: Date, timeZone: string): string => {
   return `${values.year}-${values.month}-${values.day}`;
 };
 
-const formatLocalTime = (date: Date, timeZone: string): string => {
-  const parts = new Intl.DateTimeFormat("en-GB", {
-    timeZone,
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hourCycle: "h23",
-  }).formatToParts(date);
-  const values = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
-  return `${values.year}-${values.month}-${values.day} ${values.hour}:${values.minute}:${values.second} ${timeZone}`;
-};
+// const formatLocalTime = (date: Date, timeZone: string): string => {
+//   const parts = new Intl.DateTimeFormat("en-GB", {
+//     timeZone,
+//     year: "numeric",
+//     month: "2-digit",
+//     day: "2-digit",
+//     hour: "2-digit",
+//     minute: "2-digit",
+//     second: "2-digit",
+//     hourCycle: "h23",
+//   }).formatToParts(date);
+//   const values = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
+//   return `${values.year}-${values.month}-${values.day} ${values.hour}:${values.minute}:${values.second} ${timeZone}`;
+// };
 
 const getSessions = (
   attendance: Pick<
     ISupervisorAttendance,
     | "sessions"
     | "checkInTime"
-    | "checkInTimeLocal"
     | "checkOutTime"
-    | "checkOutTimeLocal"
     | "timeZone"
   >
 ): ISupervisorAttendanceSession[] => {
@@ -54,11 +90,7 @@ const getSessions = (
   }
   return [{
     checkInTime: attendance.checkInTime,
-    checkInTimeLocal:
-      attendance.checkInTimeLocal ??
-      formatLocalTime(attendance.checkInTime, attendance.timeZone || "UTC"),
     checkOutTime: attendance.checkOutTime,
-    checkOutTimeLocal: attendance.checkOutTimeLocal,
     workingMinutes: attendance.checkOutTime
       ? Math.floor(
           Math.max(
@@ -81,12 +113,10 @@ const getAttendanceStatus = (
 const closeOpenSessions = (
   sessions: ISupervisorAttendanceSession[],
   time: Date,
-  timeZone: string
 ): void => {
   for (const session of sessions) {
     if (!session.checkOutTime) {
       session.checkOutTime = time;
-      session.checkOutTimeLocal = formatLocalTime(time, timeZone);
     }
   }
 };
@@ -114,22 +144,323 @@ const updateWorkingTotals = (
     `${Math.floor(totalWorkingMinutes / 60)}h ${totalWorkingMinutes % 60}m`;
 };
 
+const getLocalMinutes = (date: Date, timeZone: string): number => {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone,
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(date);
+  const values = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
+  return (
+    Number(values.hour) * 60 +
+    Number(values.minute) +
+    Number(values.second) / 60
+  );
+};
+
+const parseShiftTime = (value: string | undefined, fieldName: string): number => {
+  const match = value?.match(/^([01]\d|2[0-3]):([0-5]\d)$/);
+  if (!match) {
+    throw badRequest(`Employee ${fieldName} must use HH:MM format`);
+  }
+  return Number(match[1]) * 60 + Number(match[2]);
+};
+
+const parsePreferredWorkingDays = (value: string | undefined): Set<number> => {
+  if (!value?.trim()) {
+    throw badRequest("Employee preferred working days are missing");
+  }
+
+  const dayIndexes = new Map(
+    weekdayNames.map((day, index) => [day.toLowerCase(), index])
+  );
+  const scheduledDays = new Set<number>();
+
+  for (const entry of value.split(/[,;|]/)) {
+    const range = entry.trim().split(/\s*(?:-|to)\s*/i);
+    if (range.length === 1) {
+      const dayIndex = dayIndexes.get(range[0].toLowerCase());
+      if (dayIndex === undefined) {
+        throw badRequest(`Invalid preferred working day: ${range[0]}`);
+      }
+      scheduledDays.add(dayIndex);
+      continue;
+    }
+
+    if (range.length !== 2) {
+      throw badRequest(`Invalid preferred working day range: ${entry}`);
+    }
+    const startDay = dayIndexes.get(range[0].toLowerCase());
+    const endDay = dayIndexes.get(range[1].toLowerCase());
+    if (startDay === undefined || endDay === undefined) {
+      throw badRequest(`Invalid preferred working day range: ${entry}`);
+    }
+
+    for (let day = startDay; ; day = (day + 1) % weekdayNames.length) {
+      scheduledDays.add(day);
+      if (day === endDay) {
+        break;
+      }
+    }
+  }
+
+  if (scheduledDays.size === 0) {
+    throw badRequest("Employee preferred working days are missing");
+  }
+  return scheduledDays;
+};
+
+const getEmployeeSchedule = (
+  profile: OtherEmployeeAttendanceProfile
+): EmployeeAttendanceSchedule => {
+  const shiftStartMinutes = parseShiftTime(
+    profile.preferedShiftFrom,
+    "preferred shift start"
+  );
+  const shiftEndMinutes = parseShiftTime(
+    profile.preferedShiftTo,
+    "preferred shift end"
+  );
+  if (shiftEndMinutes <= shiftStartMinutes) {
+    throw badRequest("Employee preferred shift end must be after shift start");
+  }
+
+  const expectedSalary = Number(profile.expectedSalary);
+  if (!Number.isFinite(expectedSalary) || expectedSalary < 0) {
+    throw badRequest("Employee expected salary is invalid");
+  }
+  const preferedWorkingHours = Number(profile.preferedWorkingHours);
+  if (!Number.isFinite(preferedWorkingHours) || preferedWorkingHours <= 0) {
+    throw badRequest("Employee preferred working hours must be greater than zero");
+  }
+  if (
+    profile.salaryType &&
+    profile.salaryType.trim().toLowerCase() !== "monthly"
+  ) {
+    throw badRequest("Supervisor attendance pay calculation requires monthly salary");
+  }
+
+  return {
+    ...profile,
+    expectedSalary,
+    preferedWorkingHours,
+    shiftStartMinutes,
+    shiftEndMinutes,
+    scheduledWeekdays: parsePreferredWorkingDays(profile.preferedWorkingDays),
+  };
+};
+
+const getMonthlyScheduledWorkdayCount = (
+  attendanceDate: string,
+  scheduledWeekdays: Set<number>
+): number => {
+  const [year, month] = attendanceDate.split("-").map(Number);
+  const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  let count = 0;
+  for (let day = 1; day <= daysInMonth; day += 1) {
+    if (
+      scheduledWeekdays.has(
+        new Date(Date.UTC(year, month - 1, day)).getUTCDay()
+      )
+    ) {
+      count += 1;
+    }
+  }
+  return count;
+};
+
+const getScheduleBasedAttendanceStatus = (
+  sessions: ISupervisorAttendanceSession[],
+  schedule: EmployeeAttendanceSchedule,
+  attendanceDate: string,
+  timeZone: string,
+  now: Date
+): AttendanceStatus => {
+  const weekday = new Date(`${attendanceDate}T00:00:00.000Z`).getUTCDay();
+  if (!schedule.scheduledWeekdays.has(weekday)) {
+    return "Absent";
+  }
+
+  const firstSession = sessions[0];
+  if (!firstSession) {
+    return getLocalMinutes(now, timeZone) >= schedule.shiftEndMinutes
+      ? "Absent"
+      : null;
+  }
+
+  if (
+    getLocalMinutes(firstSession.checkInTime, timeZone) >
+    schedule.shiftEndMinutes
+  ) {
+    return "Absent";
+  }
+
+  const payableWorkingMinutes = getPayableWorkingMinutes(
+    sessions,
+    schedule,
+    timeZone,
+    now
+  );
+  const preferredWorkingMinutes = schedule.preferedWorkingHours * 60;
+  if (payableWorkingMinutes >= preferredWorkingMinutes * 0.75) {
+    return "Present";
+  }
+  if (payableWorkingMinutes >= preferredWorkingMinutes * 0.5) {
+    return "Half Day";
+  }
+
+  const shiftHasEnded =
+    getLocalMinutes(now, timeZone) >= schedule.shiftEndMinutes;
+  const allSessionsClosed = sessions.every((session) => session.checkOutTime);
+  return shiftHasEnded || allSessionsClosed ? "Absent" : "In Progress";
+};
+
+const getCheckInStatus = (
+  sessions: ISupervisorAttendanceSession[],
+  schedule: EmployeeAttendanceSchedule,
+  timeZone: string
+): CheckInStatus => {
+  const firstSession = sessions[0];
+  if (!firstSession) {
+    return null;
+  }
+  const checkInDate = getAttendanceDate(firstSession.checkInTime, timeZone);
+  const weekday = new Date(`${checkInDate}T00:00:00.000Z`).getUTCDay();
+  if (!schedule.scheduledWeekdays.has(weekday)) {
+    return "Outside Shift";
+  }
+  const checkInMinutes = getLocalMinutes(firstSession.checkInTime, timeZone);
+  if (checkInMinutes > schedule.shiftEndMinutes) {
+    return "Outside Shift";
+  }
+  return checkInMinutes >
+    schedule.shiftStartMinutes + CHECK_IN_GRACE_MINUTES
+    ? "Late"
+    : "On Time";
+};
+
+const getPayableWorkingMinutes = (
+  sessions: ISupervisorAttendanceSession[],
+  schedule: EmployeeAttendanceSchedule,
+  timeZone: string,
+  now: Date
+): number => {
+  const totalWorkedMinutes = sessions.reduce((total, session) => {
+    const sessionStart = Math.max(
+      getLocalMinutes(session.checkInTime, timeZone),
+      schedule.shiftStartMinutes
+    );
+    const sessionEnd = Math.min(
+      getLocalMinutes(session.checkOutTime ?? now, timeZone),
+      schedule.shiftEndMinutes
+    );
+    return total + Math.max(0, sessionEnd - sessionStart);
+  }, 0);
+
+  return Math.min(
+    Math.floor(totalWorkedMinutes),
+    Math.floor(schedule.preferedWorkingHours * 60)
+  );
+};
+
+const getAttendancePayDetails = (
+  status: AttendanceStatus,
+  schedule: EmployeeAttendanceSchedule,
+  attendanceDate: string,
+  sessions: ISupervisorAttendanceSession[],
+  timeZone: string,
+  now: Date
+): {
+  hourlyRate: number;
+  dailySalary: number;
+  payableWorkingMinutes: number;
+  paidWorkingHours: number;
+  attendancePay: number;
+} => {
+  const scheduledWorkdays = getMonthlyScheduledWorkdayCount(
+    attendanceDate,
+    schedule.scheduledWeekdays
+  );
+  if (scheduledWorkdays === 0) {
+    throw badRequest("Employee has no scheduled workdays this month");
+  }
+  const hourlyRate =
+    schedule.expectedSalary /
+    (scheduledWorkdays * schedule.preferedWorkingHours);
+  const rawDailySalary = schedule.expectedSalary / scheduledWorkdays;
+  const dailySalary = Math.round(rawDailySalary * 100) / 100;
+  const payableWorkingMinutes = getPayableWorkingMinutes(
+    sessions,
+    schedule,
+    timeZone,
+    now
+  );
+  const paidWorkingHours =
+    Math.round((payableWorkingMinutes / 60) * 100) / 100;
+  const attendancePay = status === "Present"
+    ? dailySalary
+    : status === "Half Day"
+      ? Math.round((rawDailySalary / 2) * 100) / 100
+      : 0;
+
+  return {
+    hourlyRate: Math.round(hourlyRate * 10_000) / 10_000,
+    dailySalary,
+    payableWorkingMinutes,
+    paidWorkingHours,
+    attendancePay,
+  };
+};
+
+const withEmployeeAttendanceDetails = (
+  attendance: ISupervisorAttendance,
+  employee: OtherEmployeeAttendanceProfile,
+  schedule: EmployeeAttendanceSchedule,
+  attendanceStatus: AttendanceStatus,
+  timeZone: string,
+  now: Date
+) => {
+  const sessions = getSessions(attendance);
+  const payDetails = getAttendancePayDetails(
+    attendanceStatus,
+    schedule,
+    attendance.attendanceDate,
+    sessions,
+    timeZone,
+    now
+  );
+
+  return {
+    ...attendance.toObject(),
+    employeeId: employee.employeeId,
+    preferedShiftFrom: employee.preferedShiftFrom,
+    preferedShiftTo: employee.preferedShiftTo,
+    preferedWorkingHours: schedule.preferedWorkingHours,
+    preferedWorkingDays: employee.preferedWorkingDays,
+    expectedSalary: schedule.expectedSalary,
+    salaryType: employee.salaryType ?? "Monthly",
+    currency: employee.currency ?? null,
+    ...payDetails,
+    attendanceStatus,
+    checkInStatus: getCheckInStatus(sessions, schedule, timeZone),
+    sessionStatus: getAttendanceStatus(sessions),
+  };
+};
+
 const addCheckInSession = (
   attendance: ISupervisorAttendance,
   now: Date
 ): void => {
-  const timeZone = attendance.timeZone || "UTC";
   const sessions = getSessions(attendance);
-  closeOpenSessions(sessions, now, timeZone);
+  closeOpenSessions(sessions, now);
   sessions.push({
     checkInTime: now,
-    checkInTimeLocal: formatLocalTime(now, timeZone),
     workingMinutes: 0,
   });
   attendance.checkInTime = now;
-  attendance.checkInTimeLocal = formatLocalTime(now, timeZone);
   attendance.checkOutTime = undefined;
-  attendance.checkOutTimeLocal = undefined;
   attendance.attendanceStatus = "Checked In";
   updateWorkingTotals(attendance, sessions);
 };
@@ -143,7 +474,9 @@ export const getTodaySupervisorAttendance = async (tenantId: string) => {
     throw notFound("Tenant was not found");
   }
 
-  const attendanceDate = getAttendanceDate(new Date(), tenant.timeZone || "UTC");
+  const now = new Date();
+  const timeZone = tenant.timeZone || "UTC";
+  const attendanceDate = getAttendanceDate(now, timeZone);
   const users = await UserModel.find({
     tenantId,
     status: "Active",
@@ -155,6 +488,21 @@ export const getTodaySupervisorAttendance = async (tenantId: string) => {
   const attendanceUsers = users.filter(
     (user) => Array.isArray(user.role) && user.role.length > 0
   );
+  const employeeIds = attendanceUsers
+    .map((user) => user.userId)
+    .filter((userId): userId is string => Boolean(userId));
+  const employees = await OtherEmployeeModel.find({
+    tenantId,
+    employeeId: { $in: employeeIds },
+  })
+    .select(
+      "employeeId preferedShiftFrom preferedShiftTo preferedWorkingHours preferedWorkingDays expectedSalary salaryType currency"
+    )
+    .lean()
+    .exec();
+  const employeeById = new Map(
+    employees.map((employee) => [employee.employeeId, employee])
+  );
   const attendanceRecords = await SupervisorAttendanceModel.find({
     tenantId,
     attendanceDate,
@@ -162,44 +510,96 @@ export const getTodaySupervisorAttendance = async (tenantId: string) => {
   })
     .lean()
     .exec();
-  const attendanceByUserId = new Map(
+  const attendanceBySupervisorId = new Map(
     attendanceRecords.map((record) => [record.supervisorId, record])
   );
 
   return attendanceUsers.map((user) => {
-    const userId = String(user._id);
+    const supervisorId = String(user._id);
     const roles = user.role;
-    const attendance = attendanceByUserId.get(userId);
-    if (attendance) {
-      const sessions = getSessions(attendance);
+    const attendance = attendanceBySupervisorId.get(supervisorId);
+    const sessions = attendance ? getSessions(attendance) : [];
+    const employee = user.userId
+      ? employeeById.get(user.userId)
+      : undefined;
+
+    if (!employee?.employeeId) {
       return {
-        ...attendance,
+        ...(attendance ?? {
+          supervisorId,
+          tenantId,
+          tenantCode: tenant.tenantCode,
+          tenantName: tenant.tenantName,
+          attendanceDate,
+          checkInTime: null,
+          checkOutTime: null,
+          sessions: [],
+          totalWorkingMinutes: 0,
+          workingHours: "0h 0m",
+        }),
         userId: user.userId,
         supervisorName: user.userName,
         supervisorRole: roles[0],
         roles,
-        attendanceStatus: getAttendanceStatus(sessions),
+        attendanceStatus: attendance?.attendanceStatus ?? null,
+        checkInStatus: attendance?.checkInStatus ?? null,
+        sessionStatus: attendance
+          ? getAttendanceStatus(sessions)
+          : "Not Checked In",
+        scheduleMissing: true,
+        attendancePay: null,
       };
     }
 
+    const schedule = getEmployeeSchedule(employee);
+    const attendanceStatus = getScheduleBasedAttendanceStatus(
+      sessions,
+      schedule,
+      attendanceDate,
+      timeZone,
+      now
+    );
+    const payDetails = getAttendancePayDetails(
+      attendanceStatus,
+      schedule,
+      attendanceDate,
+      sessions,
+      timeZone,
+      now
+    );
+    const checkInStatus = getCheckInStatus(sessions, schedule, timeZone);
+
     return {
-      supervisorId: userId,
+      ...(attendance ?? {
+        supervisorId,
+        tenantId,
+        tenantCode: tenant.tenantCode,
+        tenantName: tenant.tenantName,
+        attendanceDate,
+        checkInTime: null,
+        checkOutTime: null,
+        sessions: [],
+        totalWorkingMinutes: 0,
+        workingHours: "0h 0m",
+      }),
+      employeeId: employee.employeeId,
       userId: user.userId,
       supervisorName: user.userName,
       supervisorRole: roles[0],
       roles,
-      tenantId,
-      tenantCode: tenant.tenantCode,
-      tenantName: tenant.tenantName,
-      attendanceDate,
-      checkInTime: null,
-      checkInTimeLocal: null,
-      checkOutTime: null,
-      checkOutTimeLocal: null,
-      sessions: [],
-      totalWorkingMinutes: 0,
-      workingHours: "0h 0m",
-      attendanceStatus: "Checked Out" as const,
+      preferedShiftFrom: employee.preferedShiftFrom,
+      preferedShiftTo: employee.preferedShiftTo,
+      preferedWorkingHours: schedule.preferedWorkingHours,
+      preferedWorkingDays: employee.preferedWorkingDays,
+      expectedSalary: schedule.expectedSalary,
+      salaryType: employee.salaryType ?? "Monthly",
+      currency: employee.currency ?? null,
+      ...payDetails,
+      attendanceStatus,
+      checkInStatus,
+      sessionStatus: attendance
+        ? getAttendanceStatus(sessions)
+        : "Not Checked In",
     };
   });
 };
@@ -224,6 +624,7 @@ export const recordSupervisorAttendance = async (
   if (
     !supervisor ||
     !supervisor.tenantId ||
+    !supervisor.userId ||
     !Array.isArray(supervisor.role) ||
     supervisor.role.length === 0
   ) {
@@ -238,6 +639,20 @@ export const recordSupervisorAttendance = async (
     throw notFound("Tenant was not found");
   }
 
+  const employee = await OtherEmployeeModel.findOne({
+    tenantId: supervisor.tenantId,
+    employeeId: supervisor.userId,
+  })
+    .select(
+      "employeeId preferedShiftFrom preferedShiftTo preferedWorkingHours preferedWorkingDays expectedSalary salaryType currency"
+    )
+    .lean()
+    .exec();
+  if (!employee?.employeeId) {
+    throw notFound("Employee schedule was not found for this tenant user");
+  }
+  const schedule = getEmployeeSchedule(employee);
+
   const now = new Date();
   const timeZone = tenant.timeZone || "UTC";
   const attendanceDate = getAttendanceDate(now, timeZone);
@@ -245,12 +660,59 @@ export const recordSupervisorAttendance = async (
     supervisorId: String(supervisor._id),
     attendanceDate,
   };
+  const setAttendanceClassification = (
+    attendance: ISupervisorAttendance
+  ): RecordedAttendanceStatus => {
+    const calculatedStatus = getScheduleBasedAttendanceStatus(
+      getSessions(attendance),
+      schedule,
+      attendanceDate,
+      timeZone,
+      now
+    );
+    if (calculatedStatus === null) {
+      throw badRequest("Attendance status cannot be calculated without a check-in");
+    }
+    const status = calculatedStatus;
+    const checkInStatus = getCheckInStatus(
+      getSessions(attendance),
+      schedule,
+      timeZone
+    );
+    const payDetails = getAttendancePayDetails(
+      status,
+      schedule,
+      attendanceDate,
+      getSessions(attendance),
+      timeZone,
+      now
+    );
+    attendance.employeeId = employee.employeeId;
+    attendance.attendanceStatus = status;
+    attendance.checkInStatus = checkInStatus ?? undefined;
+    attendance.hourlyRate = payDetails.hourlyRate;
+    attendance.payableWorkingMinutes = payDetails.payableWorkingMinutes;
+    attendance.attendancePay = payDetails.attendancePay;
+    return status;
+  };
+  const respondWithAttendanceDetails = (
+    attendance: ISupervisorAttendance,
+    status: RecordedAttendanceStatus
+  ) =>
+    withEmployeeAttendanceDetails(
+      attendance,
+      employee,
+      schedule,
+      status,
+      timeZone,
+      now
+    );
 
   if (action === "CHECK_IN") {
     let attendance = await SupervisorAttendanceModel.findOne(attendanceFilter).exec();
     if (attendance) {
       attendance.timeZone = timeZone;
-      attendance.userId = supervisor.userId;
+      attendance.userId = employee.employeeId;
       attendance.supervisorName = supervisor.userName;
       attendance.supervisorRole = supervisor.role[0];
       attendance.roles = supervisor.role;
@@ -258,7 +720,8 @@ export const recordSupervisorAttendance = async (
     } else {
       attendance = new SupervisorAttendanceModel({
         ...attendanceFilter,
-        userId: supervisor.userId,
+        employeeId: employee.employeeId,
+        userId: employee.employeeId,
         supervisorName: supervisor.userName,
         supervisorRole: supervisor.role[0],
         roles: supervisor.role,
@@ -268,20 +731,21 @@ export const recordSupervisorAttendance = async (
         timeZone,
         attendanceDate,
         checkInTime: now,
-        checkInTimeLocal: formatLocalTime(now, timeZone),
         sessions: [{
           checkInTime: now,
-          checkInTimeLocal: formatLocalTime(now, timeZone),
           workingMinutes: 0,
         }],
         totalWorkingMinutes: 0,
         workingHours: "0h 0m",
-        attendanceStatus: "Checked In",
+        attendanceStatus: "Absent",
+        attendancePay: 0,
       });
     }
 
     try {
-      return await attendance.save();
+      const attendanceStatus = setAttendanceClassification(attendance);
+      await attendance.save();
+      return respondWithAttendanceDetails(attendance, attendanceStatus);
     } catch (error) {
       if (
         typeof error === "object" &&
@@ -294,12 +758,14 @@ export const recordSupervisorAttendance = async (
           throw error;
         }
         attendance.timeZone = timeZone;
-        attendance.userId = supervisor.userId;
+        attendance.userId = employee.employeeId;
         attendance.supervisorName = supervisor.userName;
         attendance.supervisorRole = supervisor.role[0];
         attendance.roles = supervisor.role;
         addCheckInSession(attendance, now);
-        return attendance.save();
+        const attendanceStatus = setAttendanceClassification(attendance);
+        await attendance.save();
+        return respondWithAttendanceDetails(attendance, attendanceStatus);
       }
       throw error;
     }
@@ -311,19 +777,21 @@ export const recordSupervisorAttendance = async (
   }
 
   attendance.timeZone = timeZone;
-  attendance.userId = supervisor.userId;
+  attendance.userId = employee.employeeId;
   attendance.supervisorName = supervisor.userName;
   attendance.supervisorRole = supervisor.role[0];
   attendance.roles = supervisor.role;
   const sessions = getSessions(attendance);
+  attendance.employeeId = employee.employeeId;
   if (sessions.some((session) => !session.checkOutTime)) {
-    closeOpenSessions(sessions, now, timeZone);
+    closeOpenSessions(sessions, now);
     attendance.checkOutTime = now;
-    attendance.checkOutTimeLocal = formatLocalTime(now, timeZone);
-    attendance.attendanceStatus = "Checked Out";
     updateWorkingTotals(attendance, sessions);
-    return attendance.save();
+    const attendanceStatus = setAttendanceClassification(attendance);
+    await attendance.save();
+    return respondWithAttendanceDetails(attendance, attendanceStatus);
   }
 
-  return attendance;
+  const attendanceStatus = setAttendanceClassification(attendance);
+  return respondWithAttendanceDetails(attendance, attendanceStatus);
 };

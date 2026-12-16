@@ -78,6 +78,7 @@ const otherEmployeeSchema = new Schema<IOtherEmployee>(
         type: String,
          required: false
     },
+    skills: { type: String, required: false },
     universityName:
     {
         type: String,
@@ -288,6 +289,7 @@ export const generateOtherEmployeeId = async (
         dateOfBirth:z.string(),
         gender: z.string(),
         higherQualification: z.string(),
+        skills: z.string().optional(),
         experience: optionalNumberSchema,
         accountNumber: optionalNumberSchema,
         languagesKnown: z.string(),
@@ -304,7 +306,14 @@ export const generateOtherEmployeeId = async (
         bloodGroup: z.string().optional(),
         employmentType: z.string().optional(),
         salaryType: z.string().optional(),
-        address: z.string(),
+        address: z.preprocess(
+            (value) =>
+                Array.isArray(value) &&
+                value.every((part) => typeof part === "string")
+                    ? value.join(", ")
+                    : value,
+            z.string(),
+        ),
         designation: z.string(),
         department: z.string(),
         preferedWorkingHours: requiredNumberSchema,

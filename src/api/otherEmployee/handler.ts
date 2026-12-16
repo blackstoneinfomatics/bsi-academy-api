@@ -14,6 +14,7 @@ const createEmployeeInputValidation = z.object({
     tenantId: true,
     firstName: true,
     lastName: true,
+    skills: true,
     email: true,
     phoneNumber: true,
     nationality: true,
@@ -127,6 +128,7 @@ export default {
             tenantId: payload.tenantId,
             firstName : payload.firstName,
             lastName: payload.lastName,
+            skills: payload.skills,
             email: payload.email,
             phoneNumber: payload.phoneNumber,
             nationality: payload.nationality,
@@ -204,6 +206,7 @@ async updateOtherEmployee(req: Request, h: ResponseToolkit) {
  const updateData = {
   firstName: payload.firstName,
   lastName: payload.lastName,
+  skills: payload.skills,
   designation: payload.designation,
   email: payload.email,
   phoneNumber: payload.phoneNumber,

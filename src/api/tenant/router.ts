@@ -6,13 +6,25 @@ const register = async (server: Server): Promise<void> => {
   // Register all routes for this unit
   const routes: ServerRoute[] = [
 
+   {
+  method: 'GET',
+  path: '/tenant/supervisor-attendance',
+  options: {
+    handler: handler.getTodaySupervisorAttendance,
+    description: "Get today's tenant user attendance",
+    tags: ['api', 'tenant', 'attendance'],
+    auth: {
+      strategies: ['jwt'],
+    },
+  },
+},
 
    {
   method: 'POST',
   path: '/tenant/supervisor-attendance',
   options: {
     handler: handler.recordSupervisorAttendance,
-    description: 'Record tenant user check-in or check-out attendance',
+    description: 'Record attendance with a 10-minute check-in grace period and hours-based pay classification',
     tags: ['api', 'tenant', 'attendance'],
     auth: {
       strategies: ['jwt'],
