@@ -13,6 +13,7 @@ dayjs.extend(customParseFormat);
 dayjs.extend(isSameOrBefore);
 
 interface UserSchedule {
+  tenantId: string;
   teacherId: string;
   name : string;
   position: string;
@@ -23,6 +24,16 @@ interface UserSchedule {
 }
 
 type TimeSlot = { from: string; to: string };
+type GeneratedSlotRecord = {
+  tenantId: string;
+  date: string;
+  teacherId: string;
+  name: string;
+  position: string;
+  from: string;
+  to: string;
+  isStatus: boolean;
+};
 type WeeklySlotMap = {
   [day: string]: TimeSlot[];
 };
@@ -40,9 +51,13 @@ export async function getAllSlots() {
 
 export async function generateSlotsFromUserSchedule(schedule: UserSchedule) {
   try {
-    const { teacherId, name, position, startdate, enddate, fromtime, totime } = schedule;
+    const { tenantId, teacherId, name, position, startdate, enddate, fromtime, totime } = schedule;
+    if (!tenantId) {
+      throw new Error("Tenant ID is required to generate teacher time slots");
+    }
 
     console.log("🟡 Starting slot generation for:", {
+      tenantId,
       teacherId,
       name,
       position,
@@ -55,7 +70,7 @@ export async function generateSlotsFromUserSchedule(schedule: UserSchedule) {
     const start = dayjs(startdate).startOf("day");
     const end = dayjs(enddate).startOf("day");
     const startTimeFormat = "HH:mm";
-    const mongoDocs: any[] = [];
+    const mongoDocs: GeneratedSlotRecord[] = [];
     const redisData = await getAllSlots();
 
     for (
@@ -82,27 +97,43 @@ export async function generateSlotsFromUserSchedule(schedule: UserSchedule) {
       while (time.isBefore(endTime)) {
         const from = time.format("HH:mm");
         const to = time.add(30, "minute").format("HH:mm");
-        const isNew = addSlots(redisData, dateStr, teacherId, name, position, from, to, true);
-        if (isNew) {
-       mongoDocs.push({
-       date: dateStr,
-       teacherId,
-       name,
-       position,
-       from,
-       to,
-       isStatus: true,
-     });
-      }
+        addSlots(redisData, dateStr, teacherId, name, position, from, to, true);
+        mongoDocs.push({
+          tenantId,
+          date: dateStr,
+          teacherId,
+          name,
+          position,
+          from,
+          to,
+          isStatus: true,
+        });
         time = time.add(30, "minute");
       }
     }
 
       await redis.set(REDIS_KEY, JSON.stringify(redisData));
-      await teacheravaliableslots.insertMany(mongoDocs);
+      if (mongoDocs.length > 0) {
+        await teacheravaliableslots.bulkWrite(
+          mongoDocs.map((slot) => ({
+            updateOne: {
+              filter: {
+                tenantId: slot.tenantId,
+                date: slot.date,
+                teacherId: slot.teacherId,
+                from: slot.from,
+                to: slot.to,
+              },
+              update: { $setOnInsert: slot },
+              upsert: true,
+            },
+          })),
+        );
+      }
     console.log("✅ All slots generated and stored in Redis");
   } catch (err) {
     console.error("❌ Error in generateSlotsFromUserSchedule:", err);
+    throw err;
   }
 }
 

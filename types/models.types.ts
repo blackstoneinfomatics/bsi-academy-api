@@ -2191,7 +2191,14 @@ export interface IPackageCreate {
   updatedDate: Date;
   updatedBy: string;
 }
+export interface ILeaveAttachment {
+  fileName: string;
+  fileUrl: string;
+  mimeType: string;
+}
+
 export interface ILeaveRequestCreate {
+  requestId?: string;
   employeeId: string;
   name: string;
   role: string;
@@ -2201,8 +2208,8 @@ export interface ILeaveRequestCreate {
   leaveStatus: string;
   deductionDays?: number;
   approvedDays: number;
-  approvedId: string;
-  approvedName: string;
+  approvedId?: string;
+  approvedName?: string;
   reason: string;
   updatedLeave?: string;
   sickLeaveCount: number;
@@ -2213,9 +2220,11 @@ export interface ILeaveRequestCreate {
   createdBy?: string;
   updatedDate?: Date;
   updatedBy?: string;
+  attachments?: ILeaveAttachment[];
 }
 
 export interface ILeaveRequest extends Document {
+  requestId?: string;
   tenantId: string;
   employeeId: string;
   name: string;
@@ -2226,8 +2235,8 @@ export interface ILeaveRequest extends Document {
   leaveStatus: string;
   deductionDays?: number;
   approvedDays: number;
-  approvedId: string;
-  approvedName: string;
+  approvedId?: string;
+  approvedName?: string;
   reason: string;
   updatedLeave?: string;
   sickLeaveCount: number;
@@ -2238,9 +2247,11 @@ export interface ILeaveRequest extends Document {
   createdBy?: string;
   updatedDate?: Date;
   updatedBy?: string;
+  attachments?: ILeaveAttachment[];
 }
 
 export interface IleaveSummary {
+  requestId?: string;
   name: string;
   role: string;
   fromDate: Date;
@@ -2249,8 +2260,8 @@ export interface IleaveSummary {
   leaveStatus: string;
   leavesTaken: string;
   remainingLeaves: string;
-  approvedId: string;
-  approvedName: string;
+  approvedId?: string;
+  approvedName?: string;
   reason: string;
   updatedLeave?: string;
   status?: string;
@@ -2260,9 +2271,11 @@ export interface IleaveSummary {
   updatedBy?: string;
   approvedDays: number;
   deductionDays: number;
+  attachments?: ILeaveAttachment[];
 }
 
 export interface IleaveSummary extends Document {
+  requestId?: string;
   tenantId: string;
   employeeId: any;
   name: string;
@@ -2273,8 +2286,8 @@ export interface IleaveSummary extends Document {
   leaveStatus: string;
   leavesTaken: string;
   remainingLeaves: string;
-  approvedId: string;
-  approvedName: string;
+  approvedId?: string;
+  approvedName?: string;
   reason: string;
   updatedLeave?: string;
   status?: string;
@@ -2284,6 +2297,7 @@ export interface IleaveSummary extends Document {
   updatedBy?: string;
   approvedDays: number;
   deductionDays: number;
+  attachments?: ILeaveAttachment[];
 }
 
 export interface TeacherTimeSlots {

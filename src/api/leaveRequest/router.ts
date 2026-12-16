@@ -14,6 +14,13 @@ const register = async (server: Server): Promise<void> => {
         auth: {
           strategies: ["jwt"],
         }, 
+        payload: {
+          parse: true,
+          output: "stream",
+          multipart: { output: "stream" },
+          allow: ["application/json", "multipart/form-data"],
+          maxBytes: 50 * 1024 * 1024,
+        },
        },
     },
 {

@@ -5,10 +5,22 @@ import User from "../models/users";
 import LeaveSummaryModel from "../models/leavesummary"
 import AppLogger from "../helpers/logging";
 import leavesummary from "../models/leavesummary";
+import OtherEmployee from "../models/otheremployee";
+import type { ILeaveAttachment } from "../../types/models.types";
+import { leave } from "../config/messages";
+import { generateRollNo } from "./rollcounter";
 
+export interface LeaveRequestActor {
+  userId: string;
+  userName: string;
+  tenantId: string;
+  role?: string;
+}
 
 export const createLeaveRequest = async (
-  payload: Partial<ILeaveRequestCreate>
+  payload: Partial<ILeaveRequestCreate>,
+  actor: LeaveRequestActor,
+  attachments: ILeaveAttachment[] = []
 ): Promise<
   Partial<ILeaveRequest> & {
     totalCounts: {
@@ -19,37 +31,80 @@ export const createLeaveRequest = async (
   } | { error: any }
 > => {
   try {
-    const employee = (await User.findOne({ _id: new Types.ObjectId(payload.employeeId) }).exec()) as
-      | {
-          _id: Types.ObjectId;
-          userName: string;
-          role?: string | string[];
-        }
-      | null;
-    if (!employee) return { error: "Employee not found with the given ID." };
+    const payloadEmployeeId =
+      typeof payload.employeeId === "string" && payload.employeeId.trim()
+        ? payload.employeeId.trim()
+        : actor.userId;
 
-    const admin = (await User.findOne({
-      userName: payload.createdBy,
-      role: { $in: ["ADMIN"] },
-    }).exec()) as
+    const otherEmployee = await OtherEmployee.findOne({
+      tenantId: actor.tenantId,
+      employeeId: payloadEmployeeId,
+      status: { $in: ["Active", "ACTIVE"] },
+    }).lean();
+
+    let employee:
       | {
-          _id: Types.ObjectId;
-          userName: string;
-          role?: string | string[];
+          employeeId: string;
+          name: string;
+          role: string;
         }
-      | null;
-    if (!admin) return { error: "Admin not found with the given createdBy." };
+      | undefined;
+
+    if (otherEmployee) {
+      employee = {
+        employeeId: otherEmployee.employeeId || payloadEmployeeId,
+        name: `${otherEmployee.firstName} ${otherEmployee.lastName}`.trim(),
+        role: otherEmployee.designation,
+      };
+    } else {
+      const employeeRecord = await User.findOne({
+        tenantId: actor.tenantId,
+        $or: [
+          { userId: payloadEmployeeId },
+          ...(Types.ObjectId.isValid(payloadEmployeeId)
+            ? [{ _id: new Types.ObjectId(payloadEmployeeId) }]
+            : []),
+        ],
+      }).lean();
+
+      if (employeeRecord) {
+        employee = {
+          employeeId: employeeRecord.userId || payloadEmployeeId,
+          name: employeeRecord.userName,
+          role: Array.isArray(employeeRecord.role)
+            ? employeeRecord.role[0] || ""
+            : employeeRecord.role || "",
+        };
+      }
+    }
+
+    if (!employee && payloadEmployeeId === actor.userId) {
+      employee = {
+        employeeId: actor.userId,
+        name: actor.userName,
+        role: actor.role || "",
+      };
+    }
+
+    if (!employee) return { error: "Employee not found with the given ID." };
 
     const approvedDays = Number(payload.approvedDays) || 0;
     const deductionDays = Number(payload.deductionDays) || 0;
+    const requestId = await generateRollNo("LV");
 
     const basePayload = {
       ...payload,
-      name: employee.userName,
-      employeeId: employee._id.toString(),
-      role: Array.isArray(employee.role) ? employee.role[0] : employee.role,
-      approvedId: admin._id.toString(),
-      approvedName: admin.userName,
+      requestId,
+      leaveStatus: leave.WAITINGLIST,
+      tenantId: actor.tenantId,
+      name: employee.name,
+      employeeId: employee.employeeId,
+      role: employee.role,
+      createdBy: actor.userName,
+      updatedBy: actor.userName,
+      createdDate: new Date(),
+      updatedDate: new Date(),
+      attachments,
     };
 
     const existingLeaveRequest = await LeaveRequestModel.findOne({
@@ -74,12 +129,21 @@ export const createLeaveRequest = async (
             approvedDays,
             deductionDays,
           },
-          fromDate: payload.fromDate,
-          toDate: payload.toDate,
-          reason: payload.reason,
-          leaveStatus: payload.leaveStatus,
-          status: payload.status,
-          updatedDate: new Date(),
+          $set: {
+            requestId,
+            fromDate: payload.fromDate,
+            toDate: payload.toDate,
+            reason: payload.reason,
+            leaveStatus: basePayload.leaveStatus,
+            status: payload.status,
+            attachments,
+            updatedBy: actor.userName,
+            updatedDate: new Date(),
+          },
+          $unset: {
+            approvedId: "",
+            approvedName: "",
+          },
         },
         { new: true }
       ).exec();
@@ -91,21 +155,24 @@ export const createLeaveRequest = async (
 
     // Insert into LeaveSummary
     const newSummary = new LeaveSummaryModel({
+      requestId,
       employeeId: basePayload.employeeId,
       name: basePayload.name,
       role: basePayload.role,
       leaveType: basePayload.leaveType,
       fromDate: basePayload.fromDate,
       toDate: basePayload.toDate,
-      leaveStatus: basePayload.leaveStatus,
       approvedDays,
       deductionDays,
-      approvedId: basePayload.approvedId,
-      approvedName: basePayload.approvedName,
+      leaveStatus: leave.WAITINGLIST,
       reason: basePayload.reason,
       status: basePayload.status,
-      createdBy: basePayload.createdBy,
+      tenantId: basePayload.tenantId,
+      createdBy: actor.userName,
       createdDate: new Date(),
+      updatedBy: actor.userName,
+      updatedDate: new Date(),
+      attachments,
     });
 
     await newSummary.save();
@@ -161,7 +228,7 @@ export const createLeaveRequest = async (
       };
     } = {
       ...leaveRequestObject,
-      employeeId: employee._id.toString(),
+      employeeId: employee.employeeId,
       totalCounts: counts,
     };
 
@@ -177,7 +244,8 @@ export const createLeaveRequest = async (
 //Update leave summary
 export const updateLeaveRequest = async (
   summaryId: string,
-  updates: Partial<ILeaveRequest>
+  updates: Partial<ILeaveRequest>,
+  actor: LeaveRequestActor
 ): Promise<{
   updatedLeave?: ILeaveRequest;
   totalCounts?: {
@@ -188,21 +256,60 @@ export const updateLeaveRequest = async (
   error?: any;
 }> => {
   try {
-    // Step 1: Find the LeaveSummary record
-    const existingSummary = await LeaveSummaryModel.findById(summaryId).exec();
-    if (!existingSummary) return { error: "Leave summary not found" };
+    const summaryIdentifier = summaryId.trim();
+    let existingSummary = Types.ObjectId.isValid(summaryIdentifier)
+      ? await LeaveSummaryModel.findOne({
+          _id: new Types.ObjectId(summaryIdentifier),
+        }).exec()
+      : await LeaveSummaryModel.findOne({
+          requestId: summaryIdentifier,
+        }).exec();
+
+    if (!existingSummary && Types.ObjectId.isValid(summaryIdentifier)) {
+      const leaveRequestById = await LeaveRequestModel.findById(summaryIdentifier).exec();
+      if (leaveRequestById?.requestId) {
+        existingSummary = await LeaveSummaryModel.findOne({
+          requestId: leaveRequestById.requestId,
+        }).exec();
+      }
+    }
+
+    if (!existingSummary) {
+      return { error: `No leave summary found for identifier "${summaryIdentifier}"` };
+    }
 
     const approvedDays = Number(updates.approvedDays) || 0;
     const deductionDays = Number(updates.deductionDays) || 0;
+    const resultingLeaveStatus = updates.leaveStatus ?? existingSummary.leaveStatus;
+    const approvalFields =
+      resultingLeaveStatus === leave.APPROVED
+        ? { approvedId: actor.userId, approvedName: actor.userName }
+        : {};
+    const clearApprovalFields = resultingLeaveStatus !== leave.APPROVED;
+
+    const {
+      tenantId: _tenantId,
+      createdBy: _createdBy,
+      createdDate: _createdDate,
+      approvedId: _approvedId,
+      approvedName: _approvedName,
+      ...businessUpdates
+    } = updates;
 
     // Step 2: Update the LeaveSummary document
-    await LeaveSummaryModel.findByIdAndUpdate(summaryId, {
-      ...updates,
+    const updateFields = {
+      ...businessUpdates,
       approvedDays,
       deductionDays,
-      updatedBy: updates.approvedName || "Admin",
+      tenantId: actor.tenantId,
+      updatedBy: actor.userName,
       updatedDate: new Date(),
-    });
+      ...approvalFields,
+    };
+    const summaryUpdate = clearApprovalFields
+      ? { $set: updateFields, $unset: { approvedId: "", approvedName: "" } }
+      : { $set: updateFields };
+    await LeaveSummaryModel.findByIdAndUpdate(existingSummary._id, summaryUpdate);
 
     // Step 3: Find matching LeaveRequest by employeeId + leaveType
     const matchingLeaveRequest = await LeaveRequestModel.findOne({
@@ -215,12 +322,15 @@ export const updateLeaveRequest = async (
     // Step 4: Update the LeaveRequest document
     const updatedLeave = await LeaveRequestModel.findByIdAndUpdate(
       matchingLeaveRequest._id,
-      {
-        ...updates,
-        approvedDays,
-        deductionDays,
-        updatedDate: new Date(),
-      },
+      clearApprovalFields
+        ? {
+            $set: {
+              ...updateFields,
+              ...approvalFields,
+            },
+            $unset: { approvedId: "", approvedName: "" },
+          }
+        : { $set: updateFields },
       { new: true }
     ).exec();
 

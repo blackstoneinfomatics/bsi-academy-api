@@ -5,6 +5,7 @@ import { appStatus, commonMessages, leave, leaveStatus } from "../config/message
 
 const leaveSummarySchema = new Schema<IleaveSummary>(
   {
+    requestId: { type: String, required: true },
     tenantId: { type: String, required: true },
     name: {  type: String, required: true },
     employeeId: {  type: String, required: true },
@@ -15,8 +16,8 @@ const leaveSummarySchema = new Schema<IleaveSummary>(
     leaveType: { type: String, required: true },
     leavesTaken: { type: String, required: false },
     remainingLeaves: { type: String, required: false },
-    approvedId: {type: String, required: true},
-    approvedName: {type: String, required: true},
+    approvedId: {type: String, required: false},
+    approvedName: {type: String, required: false},
     reason: {type: String, required: true},
     updatedLeave: { type: String, required: false },
     status: { type: String, required: false },
@@ -24,6 +25,17 @@ const leaveSummarySchema = new Schema<IleaveSummary>(
     createdBy: { type: String, required: false },
     updatedDate: { type: Date, required: false, default: Date.now },
     updatedBy: { type: String, required: false },
+    attachments: {
+      type: [
+        {
+          fileName: { type: String, required: true },
+          fileUrl: { type: String, required: true },
+          mimeType: { type: String, required: true },
+        },
+      ],
+      required: false,
+      default: [],
+    },
   },
   {
     collection: "LeaveSummary",
@@ -44,10 +56,10 @@ export const zodleaverequestSchema = z.object({
   }).transform((val) => new Date(val)).optional(),
   leaveType: z.enum([leaveStatus.PAID, leaveStatus.CASUAL, leaveStatus.SICK]),
   leaveStatus: z.enum([leave.APPROVED, leave.REJECTED, leave.WAITINGLIST]),
-  approvedId: z.string(),
+  approvedId: z.string().optional(),
   leavesTaken: z.string().optional(),
   remainingLeaves: z.string().optional(),
-  approvedName: z.string(),
+  approvedName: z.string().optional(),
   updatedLeave: z.string().optional(),
   reason: z.string(),
   status: z.enum([appStatus.ACTIVE, appStatus.IN_ACTIVE, appStatus.DELETED]),
@@ -59,7 +71,11 @@ export const zodleaverequestSchema = z.object({
     message: commonMessages.INVALID_DATE_FORMAT,
   }).transform((val) => new Date(val)).optional(),
   UpdatedBy: z.string().optional(),
-
+  attachments: z.array(z.object({
+    fileName: z.string(),
+    fileUrl: z.string(),
+    mimeType: z.string(),
+  })).optional(),
 
 });
 
