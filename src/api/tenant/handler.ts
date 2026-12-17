@@ -23,6 +23,8 @@ import { zodTenantSchema } from "../../models/tenants";
 import { throwError } from "../../helpers/throwError";
 import { tenantDashboardMessages, tenantsMessages } from "../../config/messages";
 import {
+  getMySupervisorAttendanceHistory,
+  getSupervisorAttendanceRecordById,
   getTodaySupervisorAttendance,
   recordSupervisorAttendance,
   SupervisorAttendanceAction,
@@ -190,8 +192,18 @@ const getTenantUserIdentity = (credentials: unknown) => {
     return null;
   }
 
+  const roles = Array.isArray(claims.role)
+    ? claims.role.filter(
+        (role): role is string =>
+          typeof role === "string" && role.trim().length > 0
+      ).map((role) => role.trim())
+    : typeof claims.role === "string" && claims.role.trim().length > 0
+      ? [claims.role.trim()]
+      : [];
+
   return {
     subject: subject.trim(),
+    roles,
     tenantId:
       typeof claims.tenantId === "string" && claims.tenantId.trim()
         ? claims.tenantId.trim()
@@ -347,6 +359,93 @@ export default {
       return h.response({
         success: false,
         message: "Unable to fetch tenant attendance",
+      }).code(500);
+    }
+  },
+
+  async getMySupervisorAttendanceHistory(req: Request, h: ResponseToolkit) {
+    const identity = getTenantUserIdentity(req.auth.credentials);
+    if (!identity?.tenantId || identity.roles.length === 0) {
+      return h.response({
+        success: false,
+        message: "Authenticated tenant identity or role is missing",
+      }).code(401);
+    }
+
+    try {
+      const attendance = await getMySupervisorAttendanceHistory(
+        identity.subject,
+        identity.tenantId,
+        identity.roles
+      );
+      return h.response({
+        success: true,
+        message: "Supervisor attendance history fetched successfully",
+        data: attendance,
+      }).code(200);
+    } catch (error: unknown) {
+      if (
+        error instanceof Error &&
+        "isBoom" in error &&
+        error.isBoom === true &&
+        "output" in error &&
+        typeof error.output === "object" &&
+        error.output !== null &&
+        "statusCode" in error.output &&
+        typeof error.output.statusCode === "number"
+      ) {
+        return h.response({
+          success: false,
+          message: error.message,
+        }).code(error.output.statusCode);
+      }
+      console.error("Get supervisor attendance history error:", error);
+      return h.response({
+        success: false,
+        message: "Unable to fetch supervisor attendance history",
+      }).code(500);
+    }
+  },
+
+  async getSupervisorAttendanceRecordById(req: Request, h: ResponseToolkit) {
+    const identity = getTenantUserIdentity(req.auth.credentials);
+    if (!identity?.tenantId) {
+      return h.response({
+        success: false,
+        message: "Authenticated tenant identity is missing",
+      }).code(401);
+    }
+
+    try {
+      const attendance = await getSupervisorAttendanceRecordById(
+        String(req.params.id),
+        identity.tenantId
+      );
+      return h.response({
+        success: true,
+        message: "Supervisor attendance fetched successfully",
+        data: attendance,
+      }).code(200);
+    } catch (error: unknown) {
+      if (
+        error instanceof Error &&
+        "isBoom" in error &&
+        error.isBoom === true &&
+        "output" in error &&
+        typeof error.output === "object" &&
+        error.output !== null &&
+        "statusCode" in error.output &&
+        typeof error.output.statusCode === "number"
+      ) {
+        return h.response({
+          success: false,
+          message: error.message,
+        }).code(error.output.statusCode);
+      }
+      console.error("Get supervisor attendance by ID error:", error);
+      return h.response({
+        success: false,
+        message: "Unable to fetch supervisor attendance",
       }).code(500);
     }
   },

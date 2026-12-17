@@ -294,3 +294,39 @@ export const getOhterEmployeeById = async (
 
   return IOtherEmployeeModel.findOne(filter).lean();
 };
+
+export type OtherEmployeeDocumentField =
+  | "resume"
+  | "educationalCertificate"
+  | "experienceCertificate"
+  | "governmentIdProof"
+  | "addressProof"
+  | "bankDetails";
+
+export const clearOtherEmployeeDocumentReference = async (
+  employeeId: string,
+  tenantId: string,
+  documentField: OtherEmployeeDocumentField,
+  expectedFileId: string | Buffer,
+): Promise<boolean> => {
+  const identityFilter = Types.ObjectId.isValid(employeeId)
+    ? {
+        $or: [
+          { _id: new Types.ObjectId(employeeId) },
+          { employeeId },
+        ],
+      }
+    : { employeeId };
+  const result = await OtherEmpModel.updateOne(
+    {
+      ...identityFilter,
+      tenantId,
+      [documentField]: expectedFileId,
+    },
+    {
+      $unset: { [documentField]: 1 },
+    },
+  ).exec();
+
+  return result.modifiedCount > 0;
+};

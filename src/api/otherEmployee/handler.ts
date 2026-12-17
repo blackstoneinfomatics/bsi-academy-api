@@ -1,12 +1,21 @@
 import { ResponseToolkit,Request } from "@hapi/hapi";
 import { z } from "zod";
 import { zodOtherEmployeeSchema } from "../../models/otheremployee";
-import { getOhterEmpCountriesCount, getOhterEmployeeById, saveOtherEmployee, UpdateOtherEmployee } from "../../operations/otheremployee";
+import {
+  clearOtherEmployeeDocumentReference,
+  getOhterEmpCountriesCount,
+  getOhterEmployeeById,
+  saveOtherEmployee,
+  UpdateOtherEmployee,
+} from "../../operations/otheremployee";
 import { isNil } from "lodash";
-import { forbidden, notFound } from "@hapi/boom";
+import { conflict, forbidden, notFound } from "@hapi/boom";
 import { recruitmentMessages } from "../../config/messages";
 import { Readable } from "stream";
-import { uploadFileToSharePoint } from "../../shared/sharepoint";
+import {
+  deleteFileFromSharePoint,
+  uploadFileToSharePoint,
+} from "../../shared/sharepoint";
 
 
 const createEmployeeInputValidation = z.object({
@@ -61,6 +70,18 @@ const createEmployeeInputValidation = z.object({
     uploadAddressProof: z.instanceof(Readable).optional(),
     uploadBankDetails: z.instanceof(Readable).optional(),
   }),
+});
+
+const deleteEmployeeDocumentParams = z.object({
+  id: z.string().min(1),
+  documentField: z.enum([
+    "resume",
+    "educationalCertificate",
+    "experienceCertificate",
+    "governmentIdProof",
+    "addressProof",
+    "bankDetails",
+  ]),
 });
 
 
@@ -238,8 +259,59 @@ async updateOtherEmployee(req: Request, h: ResponseToolkit) {
   if (!updatedEmployee) return { error: "Employee not found" };
 
   return updatedEmployee;
-}
+},
 
+async deleteOtherEmployeeDocument(req: Request, h: ResponseToolkit) {
+  const validationResult = deleteEmployeeDocumentParams.safeParse(req.params);
+  if (!validationResult.success) {
+    return h.response({
+      error: "Invalid employee document field",
+      allowedFields: deleteEmployeeDocumentParams.shape.documentField.options,
+    }).code(400);
+  }
+
+  const { id, documentField } = validationResult.data;
+  const { tenantId: authTenantId } = z.object({
+    tenantId: z.string(),
+  }).parse(req.auth.credentials);
+
+  const employee = await getOhterEmployeeById(id);
+  if (isNil(employee)) {
+    return notFound(recruitmentMessages.USER_NOT_FOUND);
+  }
+  if (employee.tenantId !== authTenantId) {
+    return forbidden("Tenant ID does not match the authenticated tenant");
+  }
+
+  const fileReference = employee[documentField];
+  if (fileReference === undefined || fileReference === null) {
+    return h.response({
+      success: true,
+      message: "Employee document reference was already removed",
+      documentField,
+    }).code(200);
+  }
+
+  if (typeof fileReference === "string" && fileReference.length > 0) {
+    await deleteFileFromSharePoint(fileReference);
+  }
+
+  const referenceCleared = await clearOtherEmployeeDocumentReference(
+    id,
+    authTenantId,
+    documentField,
+    fileReference,
+  );
+  if (!referenceCleared) {
+    return conflict("Employee document changed before deletion; retry the request");
+  }
+
+  return h.response({
+    success: true,
+    message: "Employee document deleted successfully",
+    documentField,
+  }).code(200);
+},
 
 
 }

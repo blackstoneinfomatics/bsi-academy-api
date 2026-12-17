@@ -5,6 +5,7 @@ export type SupervisorAttendanceStatus =
   | "Half Day"
   | "Absent"
   | "In Progress"
+  | "Late"
   | "Checked In"
   | "Checked Out";
 
@@ -38,6 +39,8 @@ export interface ISupervisorAttendance extends Document {
   attendancePay?: number;
   hourlyRate?: number;
   payableWorkingMinutes?: number;
+  createdAt?: Date;
+  updatedAt?: Date;
 }
 
 const supervisorAttendanceSessionSchema = new Schema<ISupervisorAttendanceSession>(
@@ -80,7 +83,7 @@ const supervisorAttendanceSchema = new Schema<ISupervisorAttendance>(
     payableWorkingMinutes: { type: Number, required: false },
     attendanceStatus: {
       type: String,
-      enum: ["Present", "Half Day", "Absent", "In Progress", "Checked In", "Checked Out"],
+      enum: ["Present", "Half Day", "Absent", "In Progress", "Late", "Checked In", "Checked Out"],
       required: true,
     },
   },

@@ -42,6 +42,19 @@ const register = async (server: Server): Promise<void> => {
       
     },
 
+    {
+      method: "DELETE",
+      path: "/otheremployee/{id}/documents/{documentField}",
+      options: {
+        handler: handler.deleteOtherEmployeeDocument,
+        description: "Delete an OtherEmployee document",
+        tags: ["api", "recruitment"],
+        auth: {
+          strategies: ["jwt"],
+        },
+      },
+    },
+
 
     {
       method: "GET",

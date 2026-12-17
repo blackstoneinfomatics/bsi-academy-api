@@ -14,6 +14,7 @@ type AttendanceStatus =
   | "Half Day"
   | "Absent"
   | "In Progress"
+  | "Late"
   | null;
 type RecordedAttendanceStatus = Exclude<AttendanceStatus, null>;
 type CheckInStatus = "On Time" | "Late" | "Outside Shift" | null;
@@ -341,6 +342,13 @@ const getCheckInStatus = (
     : "On Time";
 };
 
+const omitCheckInStatus = <T extends { checkInStatus?: unknown }>(
+  attendance: T
+): Omit<T, "checkInStatus"> => {
+  const { checkInStatus: _checkInStatus, ...attendanceDetails } = attendance;
+  return attendanceDetails;
+};
+
 const getPayableWorkingMinutes = (
   sessions: ISupervisorAttendanceSession[],
   schedule: EmployeeAttendanceSchedule,
@@ -423,8 +431,15 @@ const withEmployeeAttendanceDetails = (
   now: Date
 ) => {
   const sessions = getSessions(attendance);
+  const calculatedAttendanceStatus = getScheduleBasedAttendanceStatus(
+    sessions,
+    schedule,
+    attendance.attendanceDate,
+    timeZone,
+    now
+  );
   const payDetails = getAttendancePayDetails(
-    attendanceStatus,
+    calculatedAttendanceStatus,
     schedule,
     attendance.attendanceDate,
     sessions,
@@ -433,7 +448,7 @@ const withEmployeeAttendanceDetails = (
   );
 
   return {
-    ...attendance.toObject(),
+    ...omitCheckInStatus(attendance.toObject()),
     employeeId: employee.employeeId,
     preferedShiftFrom: employee.preferedShiftFrom,
     preferedShiftTo: employee.preferedShiftTo,
@@ -444,7 +459,6 @@ const withEmployeeAttendanceDetails = (
     currency: employee.currency ?? null,
     ...payDetails,
     attendanceStatus,
-    checkInStatus: getCheckInStatus(sessions, schedule, timeZone),
     sessionStatus: getAttendanceStatus(sessions),
   };
 };
@@ -525,7 +539,7 @@ export const getTodaySupervisorAttendance = async (tenantId: string) => {
 
     if (!employee?.employeeId) {
       return {
-        ...(attendance ?? {
+        ...(attendance ? omitCheckInStatus(attendance) : {
           supervisorId,
           tenantId,
           tenantCode: tenant.tenantCode,
@@ -542,7 +556,6 @@ export const getTodaySupervisorAttendance = async (tenantId: string) => {
         supervisorRole: roles[0],
         roles,
         attendanceStatus: attendance?.attendanceStatus ?? null,
-        checkInStatus: attendance?.checkInStatus ?? null,
         sessionStatus: attendance
           ? getAttendanceStatus(sessions)
           : "Not Checked In",
@@ -552,25 +565,28 @@ export const getTodaySupervisorAttendance = async (tenantId: string) => {
     }
 
     const schedule = getEmployeeSchedule(employee);
-    const attendanceStatus = getScheduleBasedAttendanceStatus(
+    const calculatedAttendanceStatus = getScheduleBasedAttendanceStatus(
       sessions,
       schedule,
       attendanceDate,
       timeZone,
       now
     );
+    const attendanceStatus =
+      getCheckInStatus(sessions, schedule, timeZone) === "Late"
+        ? "Late"
+        : calculatedAttendanceStatus;
     const payDetails = getAttendancePayDetails(
-      attendanceStatus,
+      calculatedAttendanceStatus,
       schedule,
       attendanceDate,
       sessions,
       timeZone,
       now
     );
-    const checkInStatus = getCheckInStatus(sessions, schedule, timeZone);
 
     return {
-      ...(attendance ?? {
+      ...(attendance ? omitCheckInStatus(attendance) : {
         supervisorId,
         tenantId,
         tenantCode: tenant.tenantCode,
@@ -596,12 +612,96 @@ export const getTodaySupervisorAttendance = async (tenantId: string) => {
       currency: employee.currency ?? null,
       ...payDetails,
       attendanceStatus,
-      checkInStatus,
       sessionStatus: attendance
         ? getAttendanceStatus(sessions)
         : "Not Checked In",
     };
   });
+};
+
+export const getMySupervisorAttendanceHistory = async (
+  subject: string,
+  tenantId: string,
+  roles: string[]
+) => {
+  const identityFilter = Types.ObjectId.isValid(subject)
+    ? { _id: new Types.ObjectId(subject) }
+    : { userId: subject };
+  const user = await UserModel.findOne({
+    ...identityFilter,
+    tenantId,
+    status: "Active",
+    role: { $in: roles },
+  })
+    .select("_id")
+    .lean()
+    .exec();
+  if (!user) {
+    throw notFound("Authenticated tenant user was not found");
+  }
+
+  const attendanceRecords = await SupervisorAttendanceModel.find({
+    tenantId,
+    supervisorId: String(user._id),
+  })
+    .sort({ attendanceDate: -1, createdAt: -1 })
+    .lean()
+    .exec();
+
+  return attendanceRecords.map((attendance) => {
+    const sessions = getSessions(attendance);
+    return {
+      createdAt: attendance.createdAt,
+      sessions,
+      checkInTime: sessions[0]?.checkInTime ?? null,
+      checkOutTime: sessions[sessions.length - 1]?.checkOutTime ?? null,
+      attendanceStatus: attendance.attendanceStatus,
+    };
+  });
+};
+
+export const getSupervisorAttendanceRecordById = async (
+  id: string,
+  tenantId: string
+) => {
+  if (!Types.ObjectId.isValid(id)) {
+    throw badRequest("Invalid supervisor attendance ID");
+  }
+
+  const attendance = await SupervisorAttendanceModel.findOne({
+    _id: new Types.ObjectId(id),
+    tenantId,
+  })
+    .lean()
+    .exec();
+  if (!attendance) {
+    throw notFound("Supervisor attendance record was not found");
+  }
+
+  const employeeId = attendance.employeeId ?? attendance.userId;
+  const employee = employeeId
+    ? await OtherEmployeeModel.findOne({ tenantId, employeeId })
+        .select("preferedWorkingHours preferedShiftFrom preferedShiftTo")
+        .lean()
+        .exec()
+    : null;
+  const sessions = getSessions(attendance);
+
+  return {
+    supervisorName: attendance.supervisorName,
+    supervisorRole: attendance.supervisorRole,
+    createdAt: attendance.createdAt,
+    attendanceStatus: attendance.attendanceStatus,
+    checkInTime: sessions[0]?.checkInTime ?? attendance.checkInTime ?? null,
+    checkOutTime:
+      sessions[sessions.length - 1]?.checkOutTime ??
+      attendance.checkOutTime ??
+      null,
+    workingHours: attendance.workingHours,
+    preferedWorkingHours: employee?.preferedWorkingHours ?? null,
+    preferedShiftFrom: employee?.preferedShiftFrom ?? null,
+    preferedShiftTo: employee?.preferedShiftTo ?? null,
+  };
 };
 
 export const recordSupervisorAttendance = async (
@@ -673,14 +773,14 @@ export const recordSupervisorAttendance = async (
     if (calculatedStatus === null) {
       throw badRequest("Attendance status cannot be calculated without a check-in");
     }
-    const status = calculatedStatus;
     const checkInStatus = getCheckInStatus(
       getSessions(attendance),
       schedule,
       timeZone
     );
+    const status = checkInStatus === "Late" ? "Late" : calculatedStatus;
     const payDetails = getAttendancePayDetails(
-      status,
+      calculatedStatus,
       schedule,
       attendanceDate,
       getSessions(attendance),

@@ -8,6 +8,32 @@ const register = async (server: Server): Promise<void> => {
 
    {
   method: 'GET',
+  path: '/tenant/supervisor-attendance/{id}',
+  options: {
+    handler: handler.getSupervisorAttendanceRecordById,
+    description: 'Get supervisor attendance record by ID',
+    tags: ['api', 'tenant', 'attendance'],
+    auth: {
+      strategies: ['jwt'],
+    },
+  },
+},
+
+   {
+  method: 'GET',
+  path: '/tenant/supervisor-attendance/role',
+  options: {
+    handler: handler.getMySupervisorAttendanceHistory,
+    description: 'Get attendance history for the authenticated tenant user',
+    tags: ['api', 'tenant', 'attendance'],
+    auth: {
+      strategies: ['jwt'],
+    },
+  },
+},
+
+   {
+  method: 'GET',
   path: '/tenant/supervisor-attendance',
   options: {
     handler: handler.getTodaySupervisorAttendance,
