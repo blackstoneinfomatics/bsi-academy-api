@@ -1,5 +1,6 @@
 import addmeeting from "../../models/addmeeting";
 import teachermeeting from "../../models/teachermeeting";
+import { Types } from "mongoose";
 
 
 /**
@@ -8,7 +9,17 @@ import teachermeeting from "../../models/teachermeeting";
  * @returns The meeting object if found, otherwise null.
  */
 export async function getMeetingById(meetingId: string) {
-  return await addmeeting.findById(meetingId);
+  const isDocumentId =
+    Types.ObjectId.isValid(meetingId) &&
+    String(new Types.ObjectId(meetingId)) === meetingId.toLowerCase();
+  if (isDocumentId) {
+    const meeting = await addmeeting.findById(meetingId);
+    if (meeting) {
+      return meeting;
+    }
+  }
+
+  return addmeeting.findOne({ meetingId });
 }
 
 
@@ -53,31 +64,71 @@ export function mergeMeetingPayload(payload: any, existingMeeting: any) {
 export async function checkMeetingConflict(
   teacherId?: string,
   organizerId?: string,
-  studentId?:string,
+  studentId?: string,
   selectedDate?: string,
   startTime?: string,
   endTime?: string,
   meetingId?: string,
+  tenantId?: string,
+  meetingGroupId?: string,
 ): Promise<boolean> {
-  const conflictingMeeting = await addmeeting.findOne({
-    $and: [
-      { selectedDate }, // Same date
-      {
-        $or: [
-          { "teacher.teacherId": teacherId }, // Check teacher conflict
-          { "supervisor.supervisorId": organizerId },
-          {'participants.studentId':studentId}, // Check supervisor conflict
-        ],
-      },
-      {
-        $or: [
-          // Time overlap condition
-          { startTime: { $lt: endTime }, endTime: { $gt: startTime } },
-        ],
-      },
-      meetingId ? { _id: { $ne: meetingId } } : {}, // Exclude the current meeting
-    ],
-  });
+  if (!selectedDate || !startTime || !endTime) {
+    return false;
+  }
+
+  const identityFilters: Record<string, unknown>[] = [];
+  if (teacherId) {
+    identityFilters.push(
+      { participants: { $elemMatch: { participantId: teacherId, role: "teacher" } } },
+      { "teacher.teacherId": teacherId }
+    );
+  }
+  if (organizerId) {
+    identityFilters.push(
+      { "organizer.organizerId": organizerId },
+      { "supervisor.supervisorId": organizerId }
+    );
+  }
+  if (studentId) {
+    identityFilters.push(
+      { participants: { $elemMatch: { participantId: studentId, role: "student" } } },
+      { "participants.studentId": studentId }
+    );
+  }
+  if (identityFilters.length === 0) {
+    return false;
+  }
+
+  const requestedDate = new Date(selectedDate);
+  if (Number.isNaN(requestedDate.getTime())) {
+    return false;
+  }
+  const dateStart = new Date(Date.UTC(
+    requestedDate.getUTCFullYear(),
+    requestedDate.getUTCMonth(),
+    requestedDate.getUTCDate()
+  ));
+  const dateEnd = new Date(dateStart);
+  dateEnd.setUTCDate(dateEnd.getUTCDate() + 1);
+
+  const query: Record<string, unknown> = {
+    selectedDate: { $gte: dateStart, $lt: dateEnd },
+    $or: identityFilters,
+    startTime: { $lt: endTime },
+    endTime: { $gt: startTime },
+    meetingStatus: { $nin: ["Completed", "Cancelled", "Canceled"] },
+  };
+  if (tenantId) {
+    query.tenantId = tenantId;
+  }
+  if (meetingId) {
+    query._id = { $ne: meetingId };
+  }
+  if (meetingGroupId) {
+    query.meetingId = { $ne: meetingGroupId };
+  }
+
+  const conflictingMeeting = await addmeeting.exists(query);
 
   return conflictingMeeting !== null;
 }

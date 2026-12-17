@@ -236,7 +236,7 @@ export interface IMeetingSchedule extends Document {
     name: string;
     email: string;
   };
-  teacher: {
+  teacher?: {
     teacherId: string;
     name: string;
     email: string;
@@ -1593,6 +1593,7 @@ export interface IParticipant {
 }
 
 export interface IMeetingCreate {
+  tenantId: string;
   meetingName: string;
   meetingId: string;
   selectedDate: Date;
@@ -1803,6 +1804,7 @@ export interface IOtherEmployeeCreate {
 
 export interface IAdminMeetingCreate {
   meetingName: string;
+  tenantId: string;
   meetingId?: string;
   admin?: {
     adminId?: string;
@@ -1818,6 +1820,7 @@ export interface IAdminMeetingCreate {
     teacherName: string;
     teacherEmail: string;
   }[]; // <-- ✅ MUST be an array of teacher objects
+  participants?: IParticipant[];
   description: string;
   status: string;
   meetingStatus?: string;
@@ -1841,6 +1844,7 @@ export interface IAdminMeeting extends Document {
   startTime: any;
   endTime: any;
   teacher: string[];
+  participants?: IParticipant[];
   description: string;
   status: string;
   meetingStatus: string;
@@ -2304,6 +2308,7 @@ export interface IleaveSummary extends Document {
 
 export interface TeacherTimeSlots {
   name: string;
+  position?: string;
   from: string;
   to: string;
   isStatus: boolean;

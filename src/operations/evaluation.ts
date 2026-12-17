@@ -32,7 +32,10 @@ import { academicAvailableTeachers } from "../kafka/producers/academicProducer";
 import { teacherAvailableTimeList } from "./auth";
 import { types } from "joi";
 import { sendNotification } from "./notification";
-import { evaluationTeacherSlotBook } from "../redis/handler/teacherSlotHander";
+import {
+  bookSlot,
+  evaluationTeacherSlotBook,
+} from "../redis/handler/teacherSlotHander";
 import moment from "moment";
 import { generateRollNo } from "./rollcounter";
 import users from "../models/users";
@@ -45,6 +48,19 @@ export interface EvaluationFilter {
   course?: string;
   teacher?: string;
 }
+
+const toSlotDate = (value: unknown): string | undefined => {
+  const date =
+    value instanceof Date
+      ? value
+      : typeof value === "string"
+        ? new Date(value)
+        : undefined;
+
+  return date && !Number.isNaN(date.getTime())
+    ? date.toISOString().slice(0, 10)
+    : undefined;
+};
 
 /**
  * Creates a new candidate record in the database.
@@ -178,6 +194,22 @@ export const createEvaluationRecord = async (
     ? "Assigned"
     : "Not Assigned";
   const createEvaluation = await newEvaluation.save();
+
+  const selectedSlotDate = toSlotDate(payload.preferredTrialDate);
+  if (
+    selectedSlotDate &&
+    typeof teacherDetails?.userId === "string" &&
+    typeof payload.preferredTrialFromTime === "string" &&
+    typeof payload.preferredTrialToTime === "string"
+  ) {
+    await bookSlot(
+      selectedSlotDate,
+      teacherDetails.userId,
+      payload.preferredTrialFromTime,
+      payload.preferredTrialToTime,
+      false
+    );
+  }
 
   if (
     newEvaluation.studentStatus == "JOINED" &&
@@ -375,6 +407,55 @@ export const updateStudentEvaluation = async (
     );
     console.log("✅ Updated Meeting Schedule:", updatedMeetingDetails);
 
+    const nextSlot = {
+      date: toSlotDate(payload.preferredTrialDate ?? existingMeeting?.scheduledStartDate),
+      teacherId:
+        payload.teacher?.teacherId ?? existingMeeting?.teacher?.teacherId,
+      from: payload.preferredTrialFromTime ?? existingMeeting?.scheduledFrom,
+      to: payload.preferredTrialToTime ?? existingMeeting?.scheduledTo,
+    };
+    const previousSlot = {
+      date: toSlotDate(existingMeeting?.scheduledStartDate),
+      teacherId: existingMeeting?.teacher?.teacherId,
+      from: existingMeeting?.scheduledFrom,
+      to: existingMeeting?.scheduledTo,
+    };
+
+    if (
+      updatedMeetingDetails &&
+      nextSlot.date &&
+      nextSlot.teacherId &&
+      nextSlot.from &&
+      nextSlot.to
+    ) {
+      await bookSlot(
+        nextSlot.date,
+        nextSlot.teacherId,
+        nextSlot.from,
+        nextSlot.to,
+        false
+      );
+    }
+
+    if (
+      previousSlot.date &&
+      previousSlot.teacherId &&
+      previousSlot.from &&
+      previousSlot.to &&
+      (previousSlot.date !== nextSlot.date ||
+        previousSlot.teacherId !== nextSlot.teacherId ||
+        previousSlot.from !== nextSlot.from ||
+        previousSlot.to !== nextSlot.to)
+    ) {
+      await bookSlot(
+        previousSlot.date,
+        previousSlot.teacherId,
+        previousSlot.from,
+        previousSlot.to,
+        true
+      );
+    }
+
     // 👉 Send Zoom email (with existing link + updated date/time)
     const zoomMailTemplate = await EmailTemplate.findOne({
       templateKey: "trailmanagement",
@@ -538,6 +619,22 @@ async function trialClassAssigned(
       lastUpdatedBy: "Admin",
     });
     await CreatemeetingDetails.save();
+    const selectedSlotDate = toSlotDate(preferredTrialDate);
+    if (
+      selectedSlotDate &&
+      typeof teacherEmail?.userId === "string" &&
+      typeof preferredTrialFromTime === "string" &&
+      typeof preferredTrialToTime === "string"
+    ) {
+      await bookSlot(
+        selectedSlotDate,
+        teacherEmail.userId,
+        preferredTrialFromTime,
+        preferredTrialToTime,
+        false
+      );
+    }
+
     const academicCoach = await users.findById(createEvaluation.academicCoachId);
     if (teacherDetails.userId) {
       await sendNotification({
@@ -557,7 +654,7 @@ async function trialClassAssigned(
       });
     }
 
-    if (CreatemeetingDetails) {
+    if (CreatemeetingDetails?.teacher) {
       const teacherId = CreatemeetingDetails.teacher.teacherId;
       const from = CreatemeetingDetails.scheduledFrom;
       const to = CreatemeetingDetails.scheduledTo;

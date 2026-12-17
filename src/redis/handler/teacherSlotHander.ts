@@ -171,28 +171,78 @@ export function addSlots(
 
 export async function bookSlot(date: string, teacherId: string, from: string, to: string, isStatus: boolean) {
   try {
+    const updateResult = await teacheravaliableslots.updateOne(
+      { date, teacherId, from, to },
+      { $set: { isStatus } }
+    );
+    if (updateResult.matchedCount === 0) {
+      console.warn("⚠️ Slot not found in MongoDB for booking");
+    }
+
     const data = await getAllSlots();
-    if (!data[date]?.[teacherId]) {
+    const slots = data[date]?.[teacherId];
+    if (!Array.isArray(slots)) {
       console.warn("⚠️ Slot not found in Redis for booking");
       return;
     }
 
-    data[date][teacherId] = data[date][teacherId].map(
+    data[date][teacherId] = slots.map(
       (slot: TeacherTimeSlots) =>
         slot.from === from && slot.to === to ? { ...slot, isStatus , name : slot.name } : slot
     );
 
     await redis.set(REDIS_KEY, JSON.stringify(data));
-    await teacheravaliableslots.findOneAndUpdate(
-      { date, teacherId, from, to },
-      { $set: { isStatus } }
-    );
 
     console.log("✅ Slot updated in Redis + MongoDB");
   } catch (err) {
     console.error("❌ Error in bookSlot:", err);
   }
 }
+
+export async function reserveTeacherSlot(
+  tenantId: string,
+  date: string,
+  teacherId: string,
+  from: string,
+  to: string
+): Promise<boolean> {
+  const reservedSlot = await teacheravaliableslots
+    .findOneAndUpdate(
+      { tenantId, date, teacherId, from, to, isStatus: true },
+      { $set: { isStatus: false } },
+      { new: true }
+    )
+    .lean();
+
+  if (!reservedSlot) {
+    return false;
+  }
+
+  const data = await getAllSlots();
+  data[date] ??= {};
+  data[date][teacherId] ??= [];
+
+  const existingSlotIndex = data[date][teacherId].findIndex(
+    (slot: TeacherTimeSlots) => slot.from === from && slot.to === to
+  );
+  const reservedRedisSlot: TeacherTimeSlots = {
+    name: reservedSlot.name,
+    position: reservedSlot.position,
+    from,
+    to,
+    isStatus: false,
+  };
+
+  if (existingSlotIndex >= 0) {
+    data[date][teacherId][existingSlotIndex] = reservedRedisSlot;
+  } else {
+    data[date][teacherId].push(reservedRedisSlot);
+  }
+
+  await redis.set(REDIS_KEY, JSON.stringify(data));
+  return true;
+}
+
  export async function getUniqueTeacherList(startDate: string, position : string , WeeklySlots: WeeklySlotMap) {
   const start = dayjs(startDate).startOf("day");
   const end = start.add(27, "day");

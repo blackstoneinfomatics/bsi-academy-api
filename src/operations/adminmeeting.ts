@@ -54,9 +54,26 @@ export const admincreateMeeting = async (
       return { error: "No Admin found." };
     }
 
-    if (!payload.teacher || payload.teacher.length === 0) {
+    const participantsFromPayload = Array.isArray(payload.participants)
+      ? payload.participants
+      : [];
+    const teacherParticipants = (payload.teacher || []).map((teacher) => ({
+      participantId: teacher.teacherId,
+      participantName: teacher.teacherName,
+      participantEmail: teacher.teacherEmail,
+      role: "teacher" as const,
+    }));
+    const allParticipants = [...participantsFromPayload, ...teacherParticipants].filter(
+      (participant, index, all) =>
+        participant?.participantId &&
+        all.findIndex(
+          (item) => item?.participantId === participant.participantId
+        ) === index
+    );
+
+    if (allParticipants.length === 0) {
       console.warn("No teachers provided in payload:", payload);
-      return { error: "At least one teacher must be selected to create a meeting." };
+      return { error: "At least one participant must be selected to create a meeting." };
     }
 
     const createdMeetings: IAdminMeeting[] = [];
@@ -93,15 +110,24 @@ export const admincreateMeeting = async (
       }
     }
 
-    for (const teacher of payload.teacher) {
-      if (!teacher.teacherId || !teacher.teacherName || !teacher.teacherEmail) {
-        console.warn("Skipping invalid teacher entry:", teacher);
+    for (const participant of allParticipants) {
+      if (!participant.participantId || !participant.participantName) {
+        console.warn("Skipping invalid participant entry:", participant);
         continue;
       }
+      const teacher =
+        participant.role === "teacher"
+          ? {
+              teacherId: participant.participantId,
+              teacherName: participant.participantName,
+              teacherEmail: participant.participantEmail,
+            }
+          : undefined;
 
       const newMeeting = new adminmeeting({
         meetingName: payload.meetingName,
         meetingId: groupMeetingId,
+        tenantId: payload.tenantId,
         admin: {
           adminId: admin._id.toString(),
           adminName: admin.userName,
@@ -111,11 +137,8 @@ export const admincreateMeeting = async (
         selectedDate,
         startTime: payload.startTime,
         endTime: payload.endTime,
-        teacher: {
-          teacherId: teacher.teacherId,
-          teacherName: teacher.teacherName,
-          teacherEmail: teacher.teacherEmail,
-        },
+        teacher,
+        participants: allParticipants,
         description: payload.description,
         status: payload.status,
         meetingStatus: payload.meetingStatus ?? "Scheduled",
@@ -150,9 +173,9 @@ export const admincreateMeeting = async (
           senderName: requestName,
           senderEmail: requestEmail,
           isRead: false,
-          receiverId: [teacher.teacherId],
-          receiverName: [teacher.teacherName],
-          receiverEmail: [teacher.teacherEmail],
+          receiverId: [participant.participantId],
+          receiverName: [participant.participantName],
+          receiverEmail: [participant.participantEmail || "system@local"],
           notificationType: "ADMIN_MEETING_SCHEDULED",
           notificationStatus: "Unseen",
           status: "active",
@@ -166,9 +189,9 @@ export const admincreateMeeting = async (
           senderId: requestUserId,
           senderName: requestName,
           senderEmail: requestEmail,
-          receiverId: teacher.teacherId,
-          receiverName: teacher.teacherName,
-          receiverEmail: teacher.teacherEmail,
+          receiverId: participant.participantId,
+          receiverName: participant.participantName,
+          receiverEmail: participant.participantEmail || "system@local",
           notificationStatus: "Unseen",
           status: savedMeeting.status ?? payload.status ?? "Active",
           createdDate: new Date(),
@@ -182,7 +205,7 @@ export const admincreateMeeting = async (
         io.to(newMessage.receiverId).emit("newmessage", savedMessage);
         AppLogger.info("Notification sent for admin meeting creation", {
           meetingId: savedMeeting.meetingId,
-          receiverId: teacher.teacherId,
+          receiverId: participant.participantId,
         });
       } catch (notifyError) {
         console.error(
@@ -223,14 +246,45 @@ export const getAllAdminMeetingRecords = async (): Promise<{ totalCount: number;
       },
       {
         $group: {
-          _id: "$meetingId", // Group by meetingId
-          records: { $push: "$$ROOT" } // Push entire meeting documents into 'records'
+          _id: "$meetingId",
+          meetingName: { $first: "$meetingName" },
+          tenantId: { $first: "$tenantId" },
+          admin: { $first: "$admin" },
+          selectedDate: { $first: "$selectedDate" },
+          startTime: { $first: "$startTime" },
+          endTime: { $first: "$endTime" },
+          description: { $first: "$description" },
+          status: { $first: "$status" },
+          meetingStatus: { $first: "$meetingStatus" },
+          createdDate: { $first: "$createdDate" },
+          createdBy: { $first: "$createdBy" },
+          updatedDate: { $first: "$updatedDate" },
+          updatedBy: { $first: "$updatedBy" },
+          records: { $push: "$$ROOT" },
+          teacher: { $push: "$teacher" },
+          participants: { $push: "$participants" }
         }
       },
       {
         $project: {
           meetingId: "$_id",
+          meetingName: 1,
+          tenantId: 1,
+          admin: 1,
+          selectedDate: 1,
+          startTime: 1,
+          endTime: 1,
+          description: 1,
+          status: 1,
+          meetingStatus: 1,
+          createdDate: 1,
+          createdBy: 1,
+          updatedDate: 1,
+          updatedBy: 1,
           records: 1,
+          teacher: 1,
+          participants: 1,
+          attendees: "$participants",
           _id: 0
         }
       },
@@ -240,9 +294,45 @@ export const getAllAdminMeetingRecords = async (): Promise<{ totalCount: number;
     ];
 
     const meetingsData = await adminmeeting.aggregate(pipeline);
-    const totalCount = meetingsData.length;
+    const normalizedMeetings = meetingsData.map((meeting: any) => {
+      const participantMap = new Map<string, any>();
 
-    return { totalCount, meetings: meetingsData };
+      for (const record of meeting.records || []) {
+        if (Array.isArray(record.participants)) {
+          for (const participant of record.participants) {
+            if (participant?.participantId) {
+              participantMap.set(participant.participantId, participant);
+            }
+          }
+        }
+        if (record.teacher?.teacherId) {
+          const teacher = record.teacher;
+          participantMap.set(teacher.teacherId, {
+            participantId: teacher.teacherId,
+            participantName: teacher.teacherName,
+            participantEmail: teacher.teacherEmail,
+            role: "teacher",
+          });
+        }
+      }
+
+      const participants = Array.from(participantMap.values());
+      return {
+        ...meeting,
+        participants,
+        attendees: participants,
+        teacher: participants
+          .filter((participant: any) => participant.role === "teacher")
+          .map((participant: any) => ({
+            teacherId: participant.participantId,
+            teacherName: participant.participantName,
+            teacherEmail: participant.participantEmail,
+          })),
+      };
+    });
+    const totalCount = normalizedMeetings.length;
+
+    return { totalCount, meetings: normalizedMeetings };
   } catch (error) {
     console.error("Error fetching meetings: ", error);
     throw new Error("Error fetching meetings");
