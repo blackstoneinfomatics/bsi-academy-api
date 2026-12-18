@@ -7,7 +7,11 @@ import { notFound } from "@hapi/boom";
 import { addMeetingMessages, ClassSchedulesMessages } from "../../config/messages";
 import { checkMeetingConflict, getMeetingById, mergeMeetingPayload } from "../../shared/utils/meetingUtils";
 import { supervisorAddMeeting } from "../../kafka/producers/supervisorProducer";
-import { ITeacher, IParticipant, IOrganizer } from "../../../types/models.types";
+import {
+  ITeacher,
+  IParticipant,
+  IOrganizer,
+} from "../../../types/models.types";
 import { academicAvailableTeachers } from "../../kafka/producers/academicProducer";
 import { sendNotification } from "../../operations/notification";
 
@@ -43,6 +47,61 @@ export const updateMeetingInputValidation = z.object({
   endTime: z.string().regex(/^([01]\d|2[0-3]):([0-5]\d)$/).optional(),
   description: z.string().optional(),
 });
+
+const meetingMinutesUpdateInputValidation = z
+  .object({
+    meetingminutes: z.string().optional(),
+    meetingStatus: z.string().optional(),
+    duration: z.string().optional(),
+    teacher: z
+      .array(
+        z.object({
+          teacherId: z.string().optional(),
+          teacherName: z.string().optional(),
+          teacherEmail: z.string().optional(),
+          attendee: z.string().optional(),
+        })
+      )
+      .optional(),
+    organizer: z
+      .object({
+        attendanceStatus: z.enum(["present", "absent"]),
+        minutesAttended: z.number().finite().min(0),
+      }),
+    participants: z
+      .array(
+        z.object({
+          participantId: z.string().min(1),
+          attendanceStatus: z.enum(["present", "absent"]),
+          minutesAttended: z.number().finite().min(0),
+        })
+      ),
+    updatedBy: z.string().optional(),
+  })
+  .superRefine((payload, context) => {
+    if (
+      payload.organizer.attendanceStatus === "absent" &&
+      payload.organizer.minutesAttended > 0
+    ) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["organizer", "minutesAttended"],
+        message: "Minutes attended must be 0 when the organizer is absent",
+      });
+    }
+    payload.participants.forEach((participant, index) => {
+      if (
+        participant.attendanceStatus === "absent" &&
+        participant.minutesAttended > 0
+      ) {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["participants", index, "minutesAttended"],
+          message: "Minutes attended must be 0 when the participant is absent",
+        });
+      }
+    });
+  });
 
 
  
@@ -502,15 +561,68 @@ async updateMeetingRecordById(req: Request, h: ResponseToolkit) {
 async updateMeetingMinutesRecordById(req: Request, h: ResponseToolkit) {
   try {
     const meetingId = req.params.meetingbyId;
-    const payload = req.payload as any;
-const result = await updateMeetingMinutesAndAttendees(
-  meetingId,
-  payload?.meetingminutes,
-  payload?.meetingStatus,
-  payload?.duration,
-  Array.isArray(payload?.teacher) ? payload.teacher : [],
-  payload?.updatedBy
-);
+    const validation = meetingMinutesUpdateInputValidation.safeParse(
+      req.payload
+    );
+    if (!validation.success) {
+      return h
+        .response({
+          message: "Invalid meeting minutes update payload",
+          errors: validation.error.issues,
+        })
+        .code(400);
+    }
+    const payload = validation.data;
+
+    const meeting = await getMeetingById(meetingId);
+    if (!meeting) {
+      return h.response({ message: "Meeting not found" }).code(404);
+    }
+
+    const meetingData = meeting.toObject();
+    const existingParticipants = meetingData.participants ?? [];
+    const attendanceById = new Map(
+      payload.participants.map((participant) => [
+        participant.participantId,
+        participant,
+      ])
+    );
+    const existingIds = existingParticipants.map(
+      (participant) => participant.participantId
+    );
+
+    if (
+      !meetingData.organizer ||
+      existingIds.some((id) => !id || !attendanceById.has(id)) ||
+      attendanceById.size !== existingIds.length ||
+      attendanceById.size !== payload.participants.length
+    ) {
+      return h
+        .response({
+          message:
+            "Attendance must include the meeting organizer and every participant exactly once",
+        })
+        .code(400);
+    }
+
+    const organizer = { ...meetingData.organizer, ...payload.organizer };
+    const participants: IParticipant[] = existingParticipants.map(
+      (participant) => ({
+        ...participant,
+        ...attendanceById.get(participant.participantId ?? ""),
+      })
+    );
+
+    const result = await updateMeetingMinutesAndAttendees(
+      meetingId,
+      payload.meetingminutes,
+      payload.meetingStatus,
+      payload.duration,
+      payload.teacher,
+      payload.updatedBy,
+      organizer,
+      participants
+    );
 
 
     if (!result) {

@@ -1,4 +1,10 @@
-import { IMeeting, IMeetingCreate, ITeacher } from "../../types/models.types";
+import {
+  IMeeting,
+  IMeetingCreate,
+  IOrganizer,
+  IParticipant,
+  ITeacher,
+} from "../../types/models.types";
 
 import Meeting from "../models/addmeeting";
 import { GetAllRecordsParams } from "../shared/enum";
@@ -340,34 +346,39 @@ export const updateMeetingById = async (
 // Backend Controller
 export const updateMeetingMinutesAndAttendees = async (
   meetingId: string,
-  meetingminutes: string,
-  meetingStatus: string,
-  duration: string,
-  teacher: ITeacher[],
-  updatedBy?: string
-): Promise<Partial<IMeetingMinutesUpdate> | null> => {
+  meetingminutes?: string,
+  meetingStatus?: string,
+  duration?: string,
+  teacher?: ITeacher[],
+  updatedBy?: string,
+  organizer?: IOrganizer,
+  participants?: IParticipant[]
+): Promise<Partial<IMeeting> | null> => {
   console.log("🔍 Backend received:", { meetingId, teacher, duration, meetingminutes });
   
   try {
+    const updateData: Partial<IMeeting> = {
+      updatedDate: new Date(),
+    };
+    if (meetingminutes !== undefined) updateData.meetingminutes = meetingminutes;
+    if (meetingStatus !== undefined) updateData.meetingStatus = meetingStatus;
+    if (duration !== undefined) updateData.duration = duration;
+    if (teacher !== undefined) updateData.teacher = teacher;
+    if (updatedBy !== undefined) updateData.updatedBy = updatedBy;
+    if (organizer !== undefined) updateData.organizer = organizer;
+    if (participants !== undefined) updateData.participants = participants;
+
     const updated = await addmeeting
       .findOneAndUpdate(
         { meetingId },
-
-        {
-          $set: {
-            duration,
-            meetingminutes,
-            meetingStatus,
-            teacher: Array.isArray(teacher) ? teacher : [],
-            updatedBy,
-            updatedDate: new Date(),
-          },
-        },
+        { $set: updateData },
         {
           new: true,
           projection: {
             meetingminutes: 1,
             teacher: 1,
+            organizer: 1,
+            participants: 1,
             duration: 1,
             meetingStatus: 1,
             _id: 0,
@@ -377,7 +388,7 @@ export const updateMeetingMinutesAndAttendees = async (
       .lean();
 
     console.log("✅ Updated document:", updated);
-    return updated as unknown as Partial<IMeetingMinutesUpdate> | null;
+    return updated as Partial<IMeeting> | null;
   } catch (error) {
     console.error("❌ Update error:", error);
     throw error;

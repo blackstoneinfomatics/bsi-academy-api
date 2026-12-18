@@ -1582,6 +1582,8 @@ export interface IOrganizer {
   organizerName?: string;
   organizerEmail?: string;
   role?: "teacher" | "student" | "admin" | "supervisor" | "academiccoach";
+  attendanceStatus?: "present" | "absent";
+  minutesAttended?: number;
 }
 // ✅ New unified participant interface
 export interface IParticipant {
@@ -1590,6 +1592,8 @@ export interface IParticipant {
   participantEmail?: string;
   role: "teacher" | "student" | "admin" | "supervisor" | "academiccoach";
   attendee?: string;
+  attendanceStatus?: "present" | "absent";
+  minutesAttended?: number;
 }
 
 export interface IMeetingCreate {
