@@ -244,6 +244,8 @@ async updateOtherEmployee(req: Request, h: ResponseToolkit) {
   salaryType: payload.salaryType,
   experience: payload.experience !== undefined ? String(payload.experience) : undefined,
   accountNumber: payload.accountNumber,
+  gender: payload.gender,
+  address: payload.address
 };
 
   Object.keys(updateData).forEach((key) => {
