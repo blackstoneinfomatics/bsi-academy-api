@@ -13,7 +13,6 @@ import { conflict, forbidden, notFound } from "@hapi/boom";
 import { recruitmentMessages } from "../../config/messages";
 import { Readable } from "stream";
 import {
-  deleteFileFromSharePoint,
   uploadFileToSharePoint,
 } from "../../shared/sharepoint";
 
@@ -292,9 +291,6 @@ async deleteOtherEmployeeDocument(req: Request, h: ResponseToolkit) {
     }).code(200);
   }
 
-  if (typeof fileReference === "string" && fileReference.length > 0) {
-    await deleteFileFromSharePoint(fileReference);
-  }
 
   const referenceCleared = await clearOtherEmployeeDocumentReference(
     id,
