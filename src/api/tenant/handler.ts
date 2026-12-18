@@ -23,6 +23,7 @@ import { zodTenantSchema } from "../../models/tenants";
 import { throwError } from "../../helpers/throwError";
 import { tenantDashboardMessages, tenantsMessages } from "../../config/messages";
 import {
+  getMyCurrentMonthSupervisorAttendanceSummary,
   getMySupervisorAttendanceHistory,
   getSupervisorAttendanceRecordById,
   getTodaySupervisorAttendance,
@@ -403,6 +404,53 @@ export default {
       return h.response({
         success: false,
         message: "Unable to fetch supervisor attendance history",
+      }).code(500);
+    }
+  },
+
+  async getMyCurrentMonthSupervisorAttendanceSummary(
+    req: Request,
+    h: ResponseToolkit
+  ) {
+    const identity = getTenantUserIdentity(req.auth.credentials);
+    if (!identity?.tenantId || identity.roles.length === 0) {
+      return h.response({
+        success: false,
+        message: "Authenticated tenant identity or role is missing",
+      }).code(401);
+    }
+
+    try {
+      const summary = await getMyCurrentMonthSupervisorAttendanceSummary(
+        identity.subject,
+        identity.tenantId,
+        identity.roles
+      );
+      return h.response({
+        success: true,
+        message: "Current month attendance summary fetched successfully",
+        data: summary,
+      }).code(200);
+    } catch (error: unknown) {
+      if (
+        error instanceof Error &&
+        "isBoom" in error &&
+        error.isBoom === true &&
+        "output" in error &&
+        typeof error.output === "object" &&
+        error.output !== null &&
+        "statusCode" in error.output &&
+        typeof error.output.statusCode === "number"
+      ) {
+        return h.response({
+          success: false,
+          message: error.message,
+        }).code(error.output.statusCode);
+      }
+      console.error("Get current month attendance summary error:", error);
+      return h.response({
+        success: false,
+        message: "Unable to fetch current month attendance summary",
       }).code(500);
     }
   },

@@ -660,6 +660,113 @@ export const getMySupervisorAttendanceHistory = async (
   });
 };
 
+export const getMyCurrentMonthSupervisorAttendanceSummary = async (
+  subject: string,
+  tenantId: string,
+  roles: string[]
+) => {
+  const identityFilter = Types.ObjectId.isValid(subject)
+    ? { _id: new Types.ObjectId(subject) }
+    : { userId: subject };
+  const user = await UserModel.findOne({
+    ...identityFilter,
+    tenantId,
+    status: "Active",
+    role: { $in: roles },
+  })
+    .select("_id userId")
+    .lean()
+    .exec();
+  if (!user?.userId) {
+    throw notFound("Authenticated tenant user was not found");
+  }
+
+  const employee = await OtherEmployeeModel.findOne({
+    tenantId,
+    employeeId: user.userId,
+  })
+    .select(
+      "employeeId preferedShiftFrom preferedShiftTo preferedWorkingHours preferedWorkingDays expectedSalary"
+    )
+    .lean()
+    .exec();
+  if (!employee?.employeeId) {
+    throw notFound("Employee schedule was not found for this tenant user");
+  }
+
+  const tenant = await TenantModel.findOne({ tenantCode: tenantId })
+    .select("timeZone")
+    .lean()
+    .exec();
+  if (!tenant) {
+    throw notFound("Tenant was not found");
+  }
+
+  const now = new Date();
+  const timeZone = tenant.timeZone || "UTC";
+  const today = getAttendanceDate(now, timeZone);
+  const [year, month, dayOfMonth] = today.split("-").map(Number);
+  const schedule = getEmployeeSchedule(employee);
+  const totalWorkingDays = getMonthlyScheduledWorkdayCount(
+    today,
+    schedule.scheduledWeekdays
+  );
+  const monthStart = `${today.slice(0, 7)}-01`;
+  const attendanceRecords = await SupervisorAttendanceModel.find({
+    tenantId,
+    supervisorId: String(user._id),
+    attendanceDate: { $gte: monthStart, $lte: today },
+  })
+    .lean()
+    .exec();
+  const recordsByDate = new Map(
+    attendanceRecords.map((record) => [record.attendanceDate, record])
+  );
+
+  let presentCount = 0;
+  let absentCount = 0;
+  for (let day = 1; day <= dayOfMonth; day += 1) {
+    const date = `${today.slice(0, 7)}-${String(day).padStart(2, "0")}`;
+    const weekday = new Date(`${date}T00:00:00.000Z`).getUTCDay();
+    if (!schedule.scheduledWeekdays.has(weekday)) {
+      continue;
+    }
+
+    const attendance = recordsByDate.get(date);
+    if (attendance) {
+      if (
+        attendance.attendanceStatus === "Present" ||
+        attendance.attendanceStatus === "Late" ||
+        attendance.attendanceStatus === "Half Day"
+      ) {
+        presentCount += 1;
+      } else if (attendance.attendanceStatus === "Absent") {
+        absentCount += 1;
+      }
+      continue;
+    }
+
+    if (getLocalMinutes(now, timeZone) >= schedule.shiftEndMinutes) {
+      absentCount += 1;
+    }
+  }
+
+  const attendancePercentage = totalWorkingDays === 0
+    ? 0
+    : Math.min(
+        100,
+        Math.round((presentCount / totalWorkingDays) * 10_000) / 100
+      );
+
+  return {
+    month: today.slice(0, 7),
+    totalWorkingDays,
+    presentCount,
+    absentCount,
+    attendancePercentage,
+  };
+};
+
 export const getSupervisorAttendanceRecordById = async (
   id: string,
   tenantId: string
