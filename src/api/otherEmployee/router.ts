@@ -36,6 +36,13 @@ const register = async (server: Server): Promise<void> => {
         handler: handler.updateOtherEmployee,
         description: otherEmployeesMessages.CREATE,
         tags: ["api", "recruitment"],
+        payload: {
+          output: "data",
+          parse: true,
+          maxBytes: 50 * 1024 * 1024,
+          multipart: { output: "stream" },
+          allow: ["multipart/form-data", "application/json"],
+        },
         auth: {
           strategies: ["jwt"],
         }, },
