@@ -88,8 +88,8 @@ export const createLeaveRequest = async (
 
     if (!employee) return { error: "Employee not found with the given ID." };
 
-    const approvedDays = Number(payload.approvedDays) || 0;
-    const deductionDays = Number(payload.deductionDays) || 0;
+    const approvedDays = 0;
+    const deductionDays = 0;
     const requestId = await generateRollNo("LV");
 
     const basePayload = {
@@ -125,16 +125,14 @@ export const createLeaveRequest = async (
       updatedLeaveRequest = await LeaveRequestModel.findByIdAndUpdate(
         existingLeaveRequest._id,
         {
-          $inc: {
-            approvedDays,
-            deductionDays,
-          },
           $set: {
             requestId,
             fromDate: payload.fromDate,
             toDate: payload.toDate,
             reason: payload.reason,
             leaveStatus: basePayload.leaveStatus,
+            approvedDays,
+            deductionDays,
             status: payload.status,
             attachments,
             updatedBy: actor.userName,

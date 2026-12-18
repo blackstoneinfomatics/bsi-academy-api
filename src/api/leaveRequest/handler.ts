@@ -96,19 +96,8 @@ const createInputValidation = z.object({
       fromDate: true,
       toDate: true,
       leaveType: true,
-      leaveStatus: true,
       reason: true,
       status: true,
-    })
-    .extend({
-      approvedDays: z.preprocess(
-        (value) => typeof value === 'string' && value.trim() !== '' ? Number(value) : value,
-        z.number().finite().nonnegative().optional(),
-      ),
-      deductionDays: z.preprocess(
-        (value) => typeof value === 'string' && value.trim() !== '' ? Number(value) : value,
-        z.number().finite().nonnegative().optional(),
-      ),
     }),
 });
 
