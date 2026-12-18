@@ -651,6 +651,7 @@ export const getMySupervisorAttendanceHistory = async (
   return attendanceRecords.map((attendance) => {
     const sessions = getSessions(attendance);
     return {
+      _id: attendance._id,
       createdAt: attendance.createdAt,
       sessions,
       checkInTime: sessions[0]?.checkInTime ?? null,
