@@ -101,14 +101,23 @@ const createInputValidation = z.object({
     }),
 });
 
-const getAuthenticatedLeaveActor = (req: Request) => {
+const getLeaveCredentials = (req: Request): Record<string, unknown> => {
   const credentials = req.auth.credentials as Record<string, unknown>;
+  return credentials.credentials && typeof credentials.credentials === "object"
+    ? credentials.credentials as Record<string, unknown>
+    : credentials;
+};
+
+const getAuthenticatedLeaveActor = (req: Request) => {
+  const credentials = getLeaveCredentials(req);
   const userId =
     typeof credentials.userId === "string"
       ? credentials.userId
       : typeof credentials.sub === "string"
         ? credentials.sub
-        : "";
+        : typeof credentials.id === "string"
+          ? credentials.id
+          : "";
   const userName =
     typeof credentials.userName === "string"
       ? credentials.userName
@@ -126,6 +135,14 @@ const getAuthenticatedLeaveActor = (req: Request) => {
       : "";
 
   return { userId, userName, tenantId, role };
+};
+
+const getAuthenticatedLeaveRoles = (req: Request): string[] => {
+  const role = getLeaveCredentials(req).role;
+  return (Array.isArray(role) ? role : [role])
+    .filter((value): value is string => typeof value === "string")
+    .map((value) => value.trim().toUpperCase())
+    .filter(Boolean);
 };
 
 export default {
@@ -276,7 +293,16 @@ async getLeaveSummaryRecordById(req: Request, h: ResponseToolkit) {
 //card counts
   async getLeaveRequestCount(req: Request, h: ResponseToolkit) {
     try {
-      const leaveRequest = await dashboardLeaveRequestCounts()
+      const actor = getAuthenticatedLeaveActor(req);
+      if (!actor.userId || !actor.tenantId) {
+        return h.response({ error: "Authenticated account is unavailable" }).code(401);
+      }
+
+      const isAdmin = getAuthenticatedLeaveRoles(req).includes("ADMIN");
+      const leaveRequest = await dashboardLeaveRequestCounts({
+        tenantId: actor.tenantId,
+        ...(!isAdmin ? { employeeId: actor.userId } : {}),
+      });
       return h.response(leaveRequest).code(200)
     } catch (error) {
       console.error("Error in leaveRequest:", error)

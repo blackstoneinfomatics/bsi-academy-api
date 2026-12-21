@@ -508,17 +508,38 @@ export const getLeaveSummaryRecordById = async (
 
 //card counts for leave requests
 
-export const dashboardLeaveRequestCounts = async (): Promise<{
+export const dashboardLeaveRequestCounts = async (filters: {
+  tenantId: string;
+  employeeId?: string;
+}): Promise<{
   totalApplication: number;
   pending: number;
   approved: number;
   rejected: number;
 }> => {
+  const employee =
+    filters.employeeId && Types.ObjectId.isValid(filters.employeeId)
+      ? await User.findOne({
+          tenantId: filters.tenantId,
+          _id: new Types.ObjectId(filters.employeeId),
+        })
+          .select("userId")
+          .lean()
+      : null;
+  const employeeIds = filters.employeeId
+    ? [filters.employeeId, employee?.userId].filter(
+        (id): id is string => typeof id === "string" && id.length > 0,
+      )
+    : undefined;
+  const query = {
+    tenantId: filters.tenantId,
+    ...(employeeIds ? { employeeId: { $in: employeeIds } } : {}),
+  };
   const [pending, approved, rejected, totalApplication] = await Promise.all([
-    leavesummary.countDocuments({ leaveStatus: "WAITINGLIST" }).exec(),
-    leavesummary.countDocuments({ leaveStatus: "APPROVED" }).exec(),
-    leavesummary.countDocuments({ leaveStatus: "REJECTED" }).exec(),
-    leavesummary.countDocuments().exec(),
+    leavesummary.countDocuments({ ...query, leaveStatus: "WAITINGLIST" }).exec(),
+    leavesummary.countDocuments({ ...query, leaveStatus: "APPROVED" }).exec(),
+    leavesummary.countDocuments({ ...query, leaveStatus: "REJECTED" }).exec(),
+    leavesummary.countDocuments(query).exec(),
   ]);
 
   return {
