@@ -55,7 +55,7 @@ export const zodleaverequestSchema = z.object({
     message: commonMessages.INVALID_DATE_FORMAT,
   }).transform((val) => new Date(val)).optional(),
   leaveType: z.enum([leaveStatus.PAID, leaveStatus.CASUAL, leaveStatus.SICK]),
-  leaveStatus: z.enum([leave.APPROVED, leave.REJECTED, leave.WAITINGLIST]),
+  leaveStatus: z.enum([leave.APPROVED, leave.REJECTED, leave.WAITINGLIST, leave.CANCELLED]),
   approvedId: z.string().optional(),
   leavesTaken: z.string().optional(),
   remainingLeaves: z.string().optional(),

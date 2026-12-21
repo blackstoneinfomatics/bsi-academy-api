@@ -1,7 +1,7 @@
 import { Request, ResponseObject, ResponseToolkit } from '@hapi/hapi'; 
 import { zodleaverequestSchema } from '../../models/leaverequest';
 import { z } from 'zod';
-import { createLeaveRequest, dashboardLeaveRequestCounts, getAllLeaveList, getAllLeaveSummaryList, getLeaveRequestRecordByEmployeeId, getLeaveSummaryRecordById, updateLeaveRequest } from '../../operations/leaveRequest';
+import { cancelApplicantLeaveRequest, createLeaveRequest, dashboardLeaveRequestCounts, getAllLeaveList, getAllLeaveSummaryList, getLeaveRequestRecordByEmployeeId, getLeaveSummaryImpactById, updateLeaveRequest } from '../../operations/leaveRequest';
 import { ILeaveRequest } from '../../../types/models.types';
 import mongoose from 'mongoose';
 import { isNil } from 'lodash';
@@ -243,6 +243,30 @@ async updateLeaveRequestHandler(req: Request, h: ResponseToolkit) {
   }
 }
 
+,
+
+async cancelApplicantLeaveRequestHandler(req: Request, h: ResponseToolkit) {
+  const actor = getAuthenticatedLeaveActor(req);
+  if (!actor.userId || !actor.tenantId) {
+    return h.response({ error: "Authenticated account is unavailable" }).code(401);
+  }
+
+  const identifier = String(req.params.id || "").trim();
+  if (!identifier) {
+    return h.response({ error: "Leave request ID is required" }).code(400);
+  }
+
+  const result = await cancelApplicantLeaveRequest(identifier, actor);
+  if (result.error) {
+    return h.response({ error: result.error }).code(result.code || 500);
+  }
+
+  return h.response({
+    message: "Leave request cancelled successfully",
+    data: result.updatedLeave,
+  }).code(200);
+}
+
 
 
 ,
@@ -261,9 +285,15 @@ async updateLeaveRequestHandler(req: Request, h: ResponseToolkit) {
 //leave Summary List
 
 async getleaveSummaryList(req: Request, h: ResponseToolkit) {
-  const result = await getAllLeaveSummaryList();
+  const actor = getAuthenticatedLeaveActor(req);
+  if (!actor.userId || !actor.tenantId) {
+    return h.response({ error: "Authenticated account is unavailable" }).code(401);
+  }
 
-  return result;
+  return getAllLeaveSummaryList(
+    actor,
+    getAuthenticatedLeaveRoles(req).includes("ADMIN"),
+  );
 },
 
 //LeaveRequestByID
@@ -281,8 +311,16 @@ async getLeaveRecordById(req: Request, h: ResponseToolkit) {
 
 //LeaveSummaryById
 async getLeaveSummaryRecordById(req: Request, h: ResponseToolkit) {
-  const result = await getLeaveSummaryRecordById(String(req.params.id)); // ✅ Fix here
+  const actor = getAuthenticatedLeaveActor(req);
+  if (!actor.userId || !actor.tenantId) {
+    return h.response({ error: "Authenticated account is unavailable" }).code(401);
+  }
 
+  const result = await getLeaveSummaryImpactById(
+    String(req.params.id),
+    actor,
+    getAuthenticatedLeaveRoles(req).includes("ADMIN"),
+  );
   if (isNil(result)) {
     return notFound(leaveRequestMessages.USER_NOT_FOUND);
   }

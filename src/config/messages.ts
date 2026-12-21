@@ -678,6 +678,7 @@ export const leave: Record<string, any> = Object.freeze({
   APPROVED: "APPROVED",
   REJECTED: "REJECTED",
   WAITINGLIST: "WAITINGLIST",
+  CANCELLED: "CANCELLED",
 });
 
 export const leaveRequestMessages: Record<string, string> = Object.freeze({
