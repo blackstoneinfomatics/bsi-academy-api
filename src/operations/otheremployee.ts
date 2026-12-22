@@ -186,7 +186,7 @@ export const UpdateOtherEmployee = async (
       : { employeeId };
     const updatedEmployee = await IOtherEmployeeModel.findOneAndUpdate(
       filter,
-      payload,
+      { $set: payload },
       { new: true }
     );
 

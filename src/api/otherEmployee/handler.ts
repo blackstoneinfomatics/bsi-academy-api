@@ -236,6 +236,7 @@ async updateOtherEmployee(req: Request, h: ResponseToolkit) {
   higherQualification: payload.higherQualification,
   languagesKnown: payload.languagesKnown,
   emergencyContact: payload.emergencyContact,
+  emergencyContactNumber: payload.emergencyContactNumber,
   idType: payload.idType,
   idProof: payload.idProof,
   maritalStatus: payload.maritalStatus,
