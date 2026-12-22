@@ -14,8 +14,27 @@ const register = async (server: Server): Promise<void> => {
         auth: {
           strategies: ["jwt"],
         }, 
+        payload: {
+          parse: true,
+          output: "stream",
+          multipart: { output: "stream" },
+          allow: ["application/json", "multipart/form-data"],
+          maxBytes: 50 * 1024 * 1024,
+        },
        },
     },
+{
+  method: "PUT",
+  path: "/leaverequest/{id}/cancel",
+  options: {
+    handler: handler.cancelApplicantLeaveRequestHandler,
+    description: "Cancel the authenticated applicant's own leave request",
+    tags: ["api", "leaverequest"],
+    auth: {
+      strategies: ["jwt"],
+    },
+  },
+},
 {
   method: "PUT",
   path: "/leavesummary/{id}", // ✅ changed path
@@ -75,7 +94,7 @@ const register = async (server: Server): Promise<void> => {
             path: "/leaveSummary/{id}",
             options: {
               handler: handler.getLeaveSummaryRecordById,
-              description: leaveRequestMessages.LIST,
+              description: "Retrieve leave summary with affected meetings and class schedules",
               tags: ["api", "LeaveSummary"],
           
               auth: {

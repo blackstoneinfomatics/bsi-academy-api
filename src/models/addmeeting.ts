@@ -10,6 +10,8 @@ const participantSchema = new Schema(
     participantEmail: { type: String, required: false },
     role: { type: String, enum: ["teacher", "student", "admin","supervisor","academiccoach"], required: true },
     attendee: { type: String, required: false },
+    attendanceStatus: { type: String, enum: ["present", "absent"], required: false },
+    minutesAttended: { type: Number, min: 0, required: false },
   },
   { _id: false }
 );
@@ -29,6 +31,8 @@ const addMeetingSchema = new Schema<IMeeting>(
       organizerName: { type: String, required: false },
       organizerEmail: { type: String, required: false },
       role: { type: String, enum: ["teacher", "student", "admin", "supervisor", "academiccoach"], required: false },
+      attendanceStatus: { type: String, enum: ["present", "absent"], required: false },
+      minutesAttended: { type: Number, min: 0, required: false },
       _id: false,
     },
 
@@ -91,6 +95,8 @@ export const zodAddMeetingSchema = z.object({
       organizerName: z.string().optional(),
       organizerEmail: z.string().optional(),
       role: z.enum(["teacher", "student", "admin", "supervisor", "academiccoach"]).optional(),
+      attendanceStatus: z.enum(["present", "absent"]).optional(),
+      minutesAttended: z.number().min(0).optional(),
     })
     .optional()
     .nullable(),
@@ -114,6 +120,8 @@ export const zodAddMeetingSchema = z.object({
         participantEmail: z.string().email().optional(),
         role: z.enum(["teacher", "student", "admin","supervisor","academiccoach"]),
         attendee: z.string().optional(),
+        attendanceStatus: z.enum(["present", "absent"]).optional(),
+        minutesAttended: z.number().min(0).optional(),
       })
     )
     .optional(),

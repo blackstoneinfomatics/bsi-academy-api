@@ -223,6 +223,8 @@ export const applicationStatus: Record<string, any> = Object.freeze({
   WAITING: "WAITING",
   SENDAPPROVAL: "SENDAPPROVAL",
   APPROVED: "APPROVED",
+  SCHEDULED: "SCHEDULED",
+  RESCHEDULED: "RESCHEDULED",
 });
 
 export const eventType: Record<string, string> = Object.freeze({
@@ -676,6 +678,7 @@ export const leave: Record<string, any> = Object.freeze({
   APPROVED: "APPROVED",
   REJECTED: "REJECTED",
   WAITINGLIST: "WAITINGLIST",
+  CANCELLED: "CANCELLED",
 });
 
 export const leaveRequestMessages: Record<string, string> = Object.freeze({

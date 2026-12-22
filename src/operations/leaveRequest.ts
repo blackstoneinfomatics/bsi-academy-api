@@ -5,10 +5,97 @@ import User from "../models/users";
 import LeaveSummaryModel from "../models/leavesummary"
 import AppLogger from "../helpers/logging";
 import leavesummary from "../models/leavesummary";
+import OtherEmployee from "../models/otheremployee";
+import ClassScheduleModel from "../models/classShedule";
+import AddMeetingModel from "../models/addmeeting";
+import AdminMeetingModel from "../models/adminmeeting";
+import TeacherMeetingModel from "../models/teachermeeting";
+import MeetingScheduleModel from "../models/calendar";
+import type { ILeaveAttachment } from "../../types/models.types";
+import { leave } from "../config/messages";
+import { generateRollNo } from "./rollcounter";
 
+export interface LeaveRequestActor {
+  userId: string;
+  userName: string;
+  tenantId: string;
+  role?: string;
+}
+
+const getLeaveEmployeeIds = async (
+  tenantId: string,
+  userId: string,
+): Promise<string[]> => {
+  const user = await User.findOne({
+    tenantId,
+    $or: [
+      { userId },
+      ...(Types.ObjectId.isValid(userId)
+        ? [{ _id: new Types.ObjectId(userId) }]
+        : []),
+    ],
+  })
+    .select("_id userId email")
+    .lean();
+  const otherEmployee = user?.email
+    ? await OtherEmployee.findOne({
+        tenantId,
+        email: user.email,
+        status: { $in: ["Active", "ACTIVE"] },
+      })
+        .select("employeeId")
+        .lean()
+    : await OtherEmployee.findOne({
+        tenantId,
+        employeeId: userId,
+        status: { $in: ["Active", "ACTIVE"] },
+      })
+        .select("employeeId email")
+        .lean();
+  const linkedUser =
+    !user && otherEmployee?.email
+      ? await User.findOne({ tenantId, email: otherEmployee.email })
+          .select("_id userId")
+          .lean()
+      : null;
+
+  return Array.from(
+    new Set(
+      [
+        userId,
+        user?.userId,
+        user?._id ? String(user._id) : undefined,
+        otherEmployee?.employeeId,
+        linkedUser?.userId,
+        linkedUser?._id ? String(linkedUser._id) : undefined,
+      ].filter((value): value is string => typeof value === "string" && value.length > 0),
+    ),
+  );
+};
+
+const getLeaveUserNames = async (
+  tenantId: string,
+  userId: string,
+): Promise<string[]> => {
+  const user = await User.findOne({
+    tenantId,
+    $or: [
+      { userId },
+      ...(Types.ObjectId.isValid(userId)
+        ? [{ _id: new Types.ObjectId(userId) }]
+        : []),
+    ],
+  })
+    .select("userName")
+    .lean();
+
+  return user?.userName ? [user.userName] : [];
+};
 
 export const createLeaveRequest = async (
-  payload: Partial<ILeaveRequestCreate>
+  payload: Partial<ILeaveRequestCreate>,
+  actor: LeaveRequestActor,
+  attachments: ILeaveAttachment[] = []
 ): Promise<
   Partial<ILeaveRequest> & {
     totalCounts: {
@@ -19,37 +106,80 @@ export const createLeaveRequest = async (
   } | { error: any }
 > => {
   try {
-    const employee = (await User.findOne({ _id: new Types.ObjectId(payload.employeeId) }).exec()) as
+    const payloadEmployeeId =
+      typeof payload.employeeId === "string" && payload.employeeId.trim()
+        ? payload.employeeId.trim()
+        : actor.userId;
+
+    const otherEmployee = await OtherEmployee.findOne({
+      tenantId: actor.tenantId,
+      employeeId: payloadEmployeeId,
+      status: { $in: ["Active", "ACTIVE"] },
+    }).lean();
+
+    let employee:
       | {
-          _id: Types.ObjectId;
-          userName: string;
-          role?: string | string[];
+          employeeId: string;
+          name: string;
+          role: string;
         }
-      | null;
+      | undefined;
+
+    if (otherEmployee) {
+      employee = {
+        employeeId: otherEmployee.employeeId || payloadEmployeeId,
+        name: `${otherEmployee.firstName} ${otherEmployee.lastName}`.trim(),
+        role: otherEmployee.designation,
+      };
+    } else {
+      const employeeRecord = await User.findOne({
+        tenantId: actor.tenantId,
+        $or: [
+          { userId: payloadEmployeeId },
+          ...(Types.ObjectId.isValid(payloadEmployeeId)
+            ? [{ _id: new Types.ObjectId(payloadEmployeeId) }]
+            : []),
+        ],
+      }).lean();
+
+      if (employeeRecord) {
+        employee = {
+          employeeId: employeeRecord.userId || payloadEmployeeId,
+          name: employeeRecord.userName,
+          role: Array.isArray(employeeRecord.role)
+            ? employeeRecord.role[0] || ""
+            : employeeRecord.role || "",
+        };
+      }
+    }
+
+    if (!employee && payloadEmployeeId === actor.userId) {
+      employee = {
+        employeeId: actor.userId,
+        name: actor.userName,
+        role: actor.role || "",
+      };
+    }
+
     if (!employee) return { error: "Employee not found with the given ID." };
 
-    const admin = (await User.findOne({
-      userName: payload.createdBy,
-      role: { $in: ["ADMIN"] },
-    }).exec()) as
-      | {
-          _id: Types.ObjectId;
-          userName: string;
-          role?: string | string[];
-        }
-      | null;
-    if (!admin) return { error: "Admin not found with the given createdBy." };
-
-    const approvedDays = Number(payload.approvedDays) || 0;
-    const deductionDays = Number(payload.deductionDays) || 0;
+    const approvedDays = 0;
+    const deductionDays = 0;
+    const requestId = await generateRollNo("LV");
 
     const basePayload = {
       ...payload,
-      name: employee.userName,
-      employeeId: employee._id.toString(),
-      role: Array.isArray(employee.role) ? employee.role[0] : employee.role,
-      approvedId: admin._id.toString(),
-      approvedName: admin.userName,
+      requestId,
+      leaveStatus: leave.WAITINGLIST,
+      tenantId: actor.tenantId,
+      name: employee.name,
+      employeeId: employee.employeeId,
+      role: employee.role,
+      createdBy: actor.userName,
+      updatedBy: actor.userName,
+      createdDate: new Date(),
+      updatedDate: new Date(),
+      attachments,
     };
 
     const existingLeaveRequest = await LeaveRequestModel.findOne({
@@ -70,16 +200,23 @@ export const createLeaveRequest = async (
       updatedLeaveRequest = await LeaveRequestModel.findByIdAndUpdate(
         existingLeaveRequest._id,
         {
-          $inc: {
+          $set: {
+            requestId,
+            fromDate: payload.fromDate,
+            toDate: payload.toDate,
+            reason: payload.reason,
+            leaveStatus: basePayload.leaveStatus,
             approvedDays,
             deductionDays,
+            status: payload.status,
+            attachments,
+            updatedBy: actor.userName,
+            updatedDate: new Date(),
           },
-          fromDate: payload.fromDate,
-          toDate: payload.toDate,
-          reason: payload.reason,
-          leaveStatus: payload.leaveStatus,
-          status: payload.status,
-          updatedDate: new Date(),
+          $unset: {
+            approvedId: "",
+            approvedName: "",
+          },
         },
         { new: true }
       ).exec();
@@ -91,21 +228,24 @@ export const createLeaveRequest = async (
 
     // Insert into LeaveSummary
     const newSummary = new LeaveSummaryModel({
+      requestId,
       employeeId: basePayload.employeeId,
       name: basePayload.name,
       role: basePayload.role,
       leaveType: basePayload.leaveType,
       fromDate: basePayload.fromDate,
       toDate: basePayload.toDate,
-      leaveStatus: basePayload.leaveStatus,
       approvedDays,
       deductionDays,
-      approvedId: basePayload.approvedId,
-      approvedName: basePayload.approvedName,
+      leaveStatus: leave.WAITINGLIST,
       reason: basePayload.reason,
       status: basePayload.status,
-      createdBy: basePayload.createdBy,
+      tenantId: basePayload.tenantId,
+      createdBy: actor.userName,
       createdDate: new Date(),
+      updatedBy: actor.userName,
+      updatedDate: new Date(),
+      attachments,
     });
 
     await newSummary.save();
@@ -161,7 +301,7 @@ export const createLeaveRequest = async (
       };
     } = {
       ...leaveRequestObject,
-      employeeId: employee._id.toString(),
+      employeeId: employee.employeeId,
       totalCounts: counts,
     };
 
@@ -177,7 +317,8 @@ export const createLeaveRequest = async (
 //Update leave summary
 export const updateLeaveRequest = async (
   summaryId: string,
-  updates: Partial<ILeaveRequest>
+  updates: Partial<ILeaveRequest>,
+  actor: LeaveRequestActor
 ): Promise<{
   updatedLeave?: ILeaveRequest;
   totalCounts?: {
@@ -188,21 +329,60 @@ export const updateLeaveRequest = async (
   error?: any;
 }> => {
   try {
-    // Step 1: Find the LeaveSummary record
-    const existingSummary = await LeaveSummaryModel.findById(summaryId).exec();
-    if (!existingSummary) return { error: "Leave summary not found" };
+    const summaryIdentifier = summaryId.trim();
+    let existingSummary = Types.ObjectId.isValid(summaryIdentifier)
+      ? await LeaveSummaryModel.findOne({
+          _id: new Types.ObjectId(summaryIdentifier),
+        }).exec()
+      : await LeaveSummaryModel.findOne({
+          requestId: summaryIdentifier,
+        }).exec();
+
+    if (!existingSummary && Types.ObjectId.isValid(summaryIdentifier)) {
+      const leaveRequestById = await LeaveRequestModel.findById(summaryIdentifier).exec();
+      if (leaveRequestById?.requestId) {
+        existingSummary = await LeaveSummaryModel.findOne({
+          requestId: leaveRequestById.requestId,
+        }).exec();
+      }
+    }
+
+    if (!existingSummary) {
+      return { error: `No leave summary found for identifier "${summaryIdentifier}"` };
+    }
 
     const approvedDays = Number(updates.approvedDays) || 0;
     const deductionDays = Number(updates.deductionDays) || 0;
+    const resultingLeaveStatus = updates.leaveStatus ?? existingSummary.leaveStatus;
+    const approvalFields =
+      resultingLeaveStatus === leave.APPROVED
+        ? { approvedId: actor.userId, approvedName: actor.userName }
+        : {};
+    const clearApprovalFields = resultingLeaveStatus !== leave.APPROVED;
+
+    const {
+      tenantId: _tenantId,
+      createdBy: _createdBy,
+      createdDate: _createdDate,
+      approvedId: _approvedId,
+      approvedName: _approvedName,
+      ...businessUpdates
+    } = updates;
 
     // Step 2: Update the LeaveSummary document
-    await LeaveSummaryModel.findByIdAndUpdate(summaryId, {
-      ...updates,
+    const updateFields = {
+      ...businessUpdates,
       approvedDays,
       deductionDays,
-      updatedBy: updates.approvedName || "Admin",
+      tenantId: actor.tenantId,
+      updatedBy: actor.userName,
       updatedDate: new Date(),
-    });
+      ...approvalFields,
+    };
+    const summaryUpdate = clearApprovalFields
+      ? { $set: updateFields, $unset: { approvedId: "", approvedName: "" } }
+      : { $set: updateFields };
+    await LeaveSummaryModel.findByIdAndUpdate(existingSummary._id, summaryUpdate);
 
     // Step 3: Find matching LeaveRequest by employeeId + leaveType
     const matchingLeaveRequest = await LeaveRequestModel.findOne({
@@ -215,12 +395,15 @@ export const updateLeaveRequest = async (
     // Step 4: Update the LeaveRequest document
     const updatedLeave = await LeaveRequestModel.findByIdAndUpdate(
       matchingLeaveRequest._id,
-      {
-        ...updates,
-        approvedDays,
-        deductionDays,
-        updatedDate: new Date(),
-      },
+      clearApprovalFields
+        ? {
+            $set: {
+              ...updateFields,
+              ...approvalFields,
+            },
+            $unset: { approvedId: "", approvedName: "" },
+          }
+        : { $set: updateFields },
       { new: true }
     ).exec();
 
@@ -274,6 +457,120 @@ export const updateLeaveRequest = async (
   }
 };
 
+export const cancelApplicantLeaveRequest = async (
+  identifier: string,
+  actor: LeaveRequestActor
+): Promise<{
+  updatedLeave?: ILeaveRequest;
+  error?: string;
+  code?: number;
+}> => {
+  try {
+    const employeeIds = await getLeaveEmployeeIds(actor.tenantId, actor.userId);
+    const ownerFilter = {
+      tenantId: actor.tenantId,
+      employeeId: { $in: employeeIds },
+    };
+
+    let summary: IleaveSummary | null = null;
+    let leaveRequest: ILeaveRequest | null = null;
+    if (Types.ObjectId.isValid(identifier)) {
+      summary = await LeaveSummaryModel.findOne({
+        _id: new Types.ObjectId(identifier),
+        ...ownerFilter,
+      }).exec();
+      leaveRequest = await LeaveRequestModel.findOne({
+        _id: new Types.ObjectId(identifier),
+        ...ownerFilter,
+      }).exec();
+    }
+
+    if (!summary && leaveRequest?.requestId) {
+      summary = await LeaveSummaryModel.findOne({
+        requestId: leaveRequest.requestId,
+        ...ownerFilter,
+      }).exec();
+    }
+
+    if (!leaveRequest && summary?.requestId) {
+      leaveRequest = await LeaveRequestModel.findOne({
+        requestId: summary.requestId,
+        ...ownerFilter,
+      }).exec();
+    }
+
+    if (!summary && !leaveRequest && !Types.ObjectId.isValid(identifier)) {
+      leaveRequest = await LeaveRequestModel.findOne({
+        requestId: identifier,
+        ...ownerFilter,
+      }).exec();
+      if (leaveRequest?.requestId) {
+        summary = await LeaveSummaryModel.findOne({
+          requestId: leaveRequest.requestId,
+          ...ownerFilter,
+        }).exec();
+      }
+    }
+
+    if (!leaveRequest || !summary) {
+      return { error: "Leave request not found", code: 404 };
+    }
+    if (
+      leaveRequest.leaveStatus === leave.CANCELLED ||
+      summary.leaveStatus === leave.CANCELLED
+    ) {
+      return { error: "Leave request has already been cancelled", code: 409 };
+    }
+
+    const updatedLeave = await LeaveRequestModel.findOneAndUpdate(
+      {
+        _id: leaveRequest._id,
+        ...ownerFilter,
+        leaveStatus: leaveRequest.leaveStatus,
+      },
+      {
+        $set: {
+          leaveStatus: leave.CANCELLED,
+          updatedBy: actor.userName,
+          updatedDate: new Date(),
+        },
+      },
+      { new: true },
+    ).exec();
+
+    if (!updatedLeave) {
+      return { error: "Leave request changed before it could be cancelled", code: 409 };
+    }
+
+    const updatedSummary = await LeaveSummaryModel.findOneAndUpdate(
+      {
+        _id: summary._id,
+        ...ownerFilter,
+        leaveStatus: summary.leaveStatus,
+      },
+      {
+        $set: {
+          leaveStatus: leave.CANCELLED,
+          updatedBy: actor.userName,
+          updatedDate: new Date(),
+        },
+      },
+      { new: true },
+    ).exec();
+
+    if (!updatedSummary) {
+      return { error: "Unable to update the leave summary during cancellation", code: 500 };
+    }
+
+    return { updatedLeave };
+  } catch (error) {
+    return {
+      error: error instanceof Error ? error.message : "Unable to cancel leave request",
+      code: 500,
+    };
+  }
+};
+
 
 
 
@@ -308,10 +605,27 @@ export const getAllLeaveList = async (): Promise<{ totalCount: number; leaveRequ
 //leave Summary List
 
 
-export const getAllLeaveSummaryList = async (): Promise<{ totalCount: number; leavesummary: IleaveSummary[] }> => {
+export const getAllLeaveSummaryList = async (
+  actor: LeaveRequestActor,
+  isAdmin: boolean,
+): Promise<{ totalCount: number; leavesummary: IleaveSummary[] }> => {
+  const employeeIds = await getLeaveEmployeeIds(actor.tenantId, actor.userId);
+  const userNames = await getLeaveUserNames(actor.tenantId, actor.userId);
+  const query = {
+    tenantId: actor.tenantId,
+    ...(!isAdmin
+      ? {
+          $or: [
+            { employeeId: { $in: employeeIds } },
+            { createdBy: actor.userName },
+            { name: { $in: [actor.userName, ...userNames] } },
+          ],
+        }
+      : {}),
+  };
   const [leavesummary, totalCount] = await Promise.all([
-    LeaveSummaryModel.find().exec(),
-    LeaveSummaryModel.countDocuments().exec(),
+    LeaveSummaryModel.find(query).exec(),
+    LeaveSummaryModel.countDocuments(query).exec(),
   ]);
 
   AppLogger.info("Fetched all leave Summary", { totalCount });
@@ -398,19 +712,254 @@ export const getLeaveSummaryRecordById = async (
   }).lean();
 };
 
+export const getLeaveSummaryImpactById = async (
+  id: string,
+  actor: LeaveRequestActor,
+  isAdmin: boolean
+) => {
+  if (!Types.ObjectId.isValid(id)) return null;
+
+  const actorEmployeeIds = await getLeaveEmployeeIds(actor.tenantId, actor.userId);
+  const actorUserNames = await getLeaveUserNames(actor.tenantId, actor.userId);
+  const summaryFilter = {
+    tenantId: actor.tenantId,
+    ...(!isAdmin
+      ? {
+          $or: [
+            { employeeId: { $in: actorEmployeeIds } },
+            { createdBy: actor.userName },
+            { name: { $in: [actor.userName, ...actorUserNames] } },
+          ],
+        }
+      : {}),
+  };
+  let summary = Types.ObjectId.isValid(id)
+    ? await LeaveSummaryModel.findOne({
+        _id: new Types.ObjectId(id),
+        ...summaryFilter,
+      }).lean()
+    : await LeaveSummaryModel.findOne({
+        requestId: id,
+        ...summaryFilter,
+      }).lean();
+
+  if (!summary && Types.ObjectId.isValid(id)) {
+    const leaveRequest = await LeaveRequestModel.findOne({
+      _id: new Types.ObjectId(id),
+      ...summaryFilter,
+    })
+      .select("requestId")
+      .lean();
+    if (leaveRequest?.requestId) {
+      summary = await LeaveSummaryModel.findOne({
+        requestId: leaveRequest.requestId,
+        ...summaryFilter,
+      }).lean();
+    }
+  }
+
+  if (!summary) return null;
+
+  const applicantIds = await getLeaveEmployeeIds(
+    actor.tenantId,
+    String(summary.employeeId),
+  );
+  if (!isAdmin && summary.createdBy === actor.userName) {
+    applicantIds.push(...actorEmployeeIds);
+  }
+
+  const rangeStart = new Date(summary.fromDate);
+  const rangeEnd = new Date(summary.toDate);
+  rangeStart.setUTCHours(0, 0, 0, 0);
+  rangeEnd.setUTCHours(23, 59, 59, 999);
+
+  const meetingDateFilter = {
+    selectedDate: { $gte: rangeStart, $lte: rangeEnd },
+  };
+  const activeMeetingFilter = {
+    status: { $nin: ["Inactive", "Deleted"] },
+  };
+  const meetingIdentityFilter = [
+    { "organizer.organizerId": { $in: applicantIds } },
+    { "participants.participantId": { $in: applicantIds } },
+    { "teacher.teacherId": { $in: applicantIds } },
+    { "admin.adminId": { $in: applicantIds } },
+  ];
+
+  const [
+    classes,
+    supervisorMeetings,
+    adminMeetings,
+    teacherMeetings,
+    scheduledMeetings,
+  ] = await Promise.all([
+    ClassScheduleModel.find({
+      tenantId: actor.tenantId,
+      "teacher.teacherId": { $in: applicantIds },
+      startDate: { $lte: rangeEnd },
+      endDate: { $gte: rangeStart },
+      status: "Active",
+    })
+      .select(
+        "classId student.studentFirstName student.studentLastName teacher.teacherId teacher.teacherName course startDate endDate classDay startTime endTime scheduleStatus sessionStatus classStatus"
+      )
+      .lean(),
+    AddMeetingModel.find({
+      tenantId: actor.tenantId,
+      ...meetingDateFilter,
+      ...activeMeetingFilter,
+      $or: meetingIdentityFilter,
+    })
+      .select("meetingId meetingName selectedDate startTime endTime meetingStatus status")
+      .lean(),
+    AdminMeetingModel.find({
+      tenantId: actor.tenantId,
+      ...meetingDateFilter,
+      ...activeMeetingFilter,
+      $or: meetingIdentityFilter,
+    })
+      .select("meetingId meetingName selectedDate startTime endTime meetingStatus status")
+      .lean(),
+    TeacherMeetingModel.find({
+      $and: [
+        {
+          $or: [
+            { tenantId: actor.tenantId },
+            { tenantId: { $exists: false } },
+          ],
+        },
+        meetingDateFilter,
+        activeMeetingFilter,
+        { "teacher.teacherId": { $in: applicantIds } },
+      ],
+    })
+      .select("meetingId meetingName selectedDate startTime endTime meetingStatus status")
+      .lean(),
+    MeetingScheduleModel.find({
+      tenantId: actor.tenantId,
+      status: "Active",
+      scheduledStartDate: { $lte: rangeEnd },
+      scheduledEndDate: { $gte: rangeStart },
+      $or: [
+        { "teacher.teacherId": { $in: applicantIds } },
+        { "academicCoach.academicCoachId": { $in: applicantIds } },
+      ],
+    })
+      .select(
+        "subject scheduledStartDate scheduledEndDate scheduledFrom scheduledTo meetingStatus status"
+      )
+      .lean(),
+  ]);
+
+  type AffectedMeeting = {
+    source: string;
+    meetingId: string;
+    meetingName: string;
+    date: Date;
+    startTime?: string;
+    endTime?: string;
+    status?: string;
+  };
+  const meetingsByKey = new Map<string, AffectedMeeting>();
+  const addMeeting = (
+    source: string,
+    meeting: {
+      _id: unknown;
+      meetingId?: string;
+      meetingName?: string;
+      subject?: string;
+      selectedDate?: Date;
+      scheduledStartDate?: Date;
+      startTime?: string;
+      endTime?: string;
+      scheduledFrom?: string;
+      scheduledTo?: string;
+      meetingStatus?: string;
+    }
+  ) => {
+    const date = meeting.selectedDate || meeting.scheduledStartDate;
+    if (!date) return;
+    const meetingId = meeting.meetingId || String(meeting._id);
+    const key = `${source}:${meetingId}`;
+    if (meetingsByKey.has(key)) return;
+    meetingsByKey.set(key, {
+      source,
+      meetingId,
+      meetingName: meeting.meetingName || meeting.subject || "Meeting",
+      date,
+      startTime: meeting.startTime || meeting.scheduledFrom,
+      endTime: meeting.endTime || meeting.scheduledTo,
+      status: meeting.meetingStatus,
+    });
+  };
+
+  supervisorMeetings.forEach((meeting) => addMeeting("addMeeting", meeting));
+  adminMeetings.forEach((meeting) => addMeeting("admin", meeting));
+  teacherMeetings.forEach((meeting) => addMeeting("teacher", meeting));
+  scheduledMeetings.forEach((meeting) => addMeeting("scheduled", meeting));
+
+  const affectedMeetings = Array.from(meetingsByKey.values()).sort(
+    (first, second) => first.date.getTime() - second.date.getTime(),
+  );
+  const affectedClassSchedules = classes.sort(
+    (first, second) => first.startDate.getTime() - second.startDate.getTime(),
+  );
+  const leaveDaysCount = Math.max(
+    0,
+    Math.floor(
+      (Date.UTC(
+        rangeEnd.getUTCFullYear(),
+        rangeEnd.getUTCMonth(),
+        rangeEnd.getUTCDate(),
+      ) -
+        Date.UTC(
+          rangeStart.getUTCFullYear(),
+          rangeStart.getUTCMonth(),
+          rangeStart.getUTCDate(),
+        )) /
+        86_400_000,
+    ) + 1,
+  );
+
+  return {
+    ...summary,
+    impact: {
+      leaveDaysCount,
+      meetings: {
+        count: affectedMeetings.length,
+        items: affectedMeetings,
+      },
+      classSchedules: {
+        count: affectedClassSchedules.length,
+        items: affectedClassSchedules,
+      },
+    },
+  };
+};
+
 //card counts for leave requests
 
-export const dashboardLeaveRequestCounts = async (): Promise<{
+export const dashboardLeaveRequestCounts = async (filters: {
+  tenantId: string;
+  employeeId?: string;
+}): Promise<{
   totalApplication: number;
   pending: number;
   approved: number;
   rejected: number;
 }> => {
+  const employeeIds = filters.employeeId
+    ? await getLeaveEmployeeIds(filters.tenantId, filters.employeeId)
+    : undefined;
+  const query = {
+    tenantId: filters.tenantId,
+    ...(employeeIds ? { employeeId: { $in: employeeIds } } : {}),
+  };
   const [pending, approved, rejected, totalApplication] = await Promise.all([
-    leavesummary.countDocuments({ leaveStatus: "WAITINGLIST" }).exec(),
-    leavesummary.countDocuments({ leaveStatus: "APPROVED" }).exec(),
-    leavesummary.countDocuments({ leaveStatus: "REJECTED" }).exec(),
-    leavesummary.countDocuments().exec(),
+    leavesummary.countDocuments({ ...query, leaveStatus: "WAITINGLIST" }).exec(),
+    leavesummary.countDocuments({ ...query, leaveStatus: "APPROVED" }).exec(),
+    leavesummary.countDocuments({ ...query, leaveStatus: "REJECTED" }).exec(),
+    leavesummary.countDocuments(query).exec(),
   ]);
 
   return {

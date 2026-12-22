@@ -1,6 +1,9 @@
 import { badRequest } from "@hapi/boom";
 import type { Request, ResponseToolkit } from "@hapi/hapi";
+import { Readable } from "stream";
+import { randomUUID } from "crypto";
 import { z } from "zod";
+import { uploadFileToSharePoint } from "../../shared/sharepoint";
 import {
   acknowledgeTicket,
   createTicket,
@@ -29,6 +32,20 @@ const attachmentSchema = z
         "Attachments must use the SharePoint file-view route",
       ),
     mimeType: z.string().trim().regex(/^[\w.+-]+\/[\w.+-]+$/).max(100),
+  })
+  .strict();
+
+const base64AttachmentSchema = z
+  .object({
+    fileName: z.string().trim().min(1).max(255),
+    mimeType: z.string().trim().regex(/^[\w.+-]+\/[\w.+-]+$/).max(100),
+    contentBase64: z
+      .string()
+      .regex(
+        /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/,
+        "Attachment content must be standard base64",
+      )
+      .min(4),
   })
   .strict();
 
@@ -91,10 +108,174 @@ const parse = <S extends z.ZodTypeAny>(
 const credentials = (req: Request): unknown => req.auth.credentials;
 const ticketId = (req: Request): string => parse(idSchema, req.params).ticketId;
 
+const parseJsonField = (value: unknown): unknown => {
+  if (typeof value !== "string") {
+    return value;
+  }
+
+  try {
+    return JSON.parse(value);
+  } catch {
+    return value;
+  }
+};
+
+async function streamToBuffer(stream: Readable): Promise<Buffer> {
+  const chunks: Uint8Array[] = [];
+
+  for await (const chunk of stream) {
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    chunks.push(new Uint8Array(buffer));
+  }
+
+  return Buffer.concat(chunks);
+}
+
+async function uploadTicketAttachment(
+  fileName: string,
+  mimeType: string,
+  fileBuffer: Buffer,
+  index: number,
+): Promise<z.output<typeof attachmentSchema>> {
+  const safeFileName = fileName.replace(/[\\/:*?"<>|]/g, "_");
+  const validatedMimeType = attachmentSchema.shape.mimeType.safeParse(mimeType);
+  if (!validatedMimeType.success) {
+    throw badRequest("Attachment file type is invalid");
+  }
+
+  const uploadedFile = await uploadFileToSharePoint(
+    fileBuffer,
+    `ticket-${randomUUID()}-${index + 1}-${safeFileName}`,
+  );
+  if (!uploadedFile.fileId) {
+    throw new Error("SharePoint upload did not return a file ID");
+  }
+
+  return {
+    fileName,
+    fileUrl: `/files/view/${uploadedFile.fileId}`,
+    mimeType: validatedMimeType.data,
+  };
+}
+
+async function uploadTicketAttachments(
+  files: Readable[],
+): Promise<z.output<typeof attachmentSchema>[]> {
+  const uploadedAttachments: z.output<typeof attachmentSchema>[] = [];
+
+  for (const [index, file] of files.entries()) {
+    const metadata = file as Readable & {
+      hapi?: {
+        filename?: string;
+        headers?: { "content-type"?: string };
+      };
+      filename?: string;
+    };
+    const fileName = (metadata.hapi?.filename || metadata.filename || "").trim();
+    const mimeType =
+      metadata.hapi?.headers?.["content-type"] || "application/octet-stream";
+
+    if (!fileName || fileName.length > 255) {
+      throw badRequest(
+        "Attachment file names must be between 1 and 255 characters",
+      );
+    }
+
+    uploadedAttachments.push(
+      await uploadTicketAttachment(
+        fileName,
+        mimeType,
+        await streamToBuffer(file),
+        index,
+      ),
+    );
+  }
+
+  return uploadedAttachments;
+}
+
+async function uploadBase64TicketAttachments(
+  attachments: z.output<typeof base64AttachmentSchema>[],
+): Promise<z.output<typeof attachmentSchema>[]> {
+  const uploadedAttachments: z.output<typeof attachmentSchema>[] = [];
+
+  for (const [index, attachment] of attachments.entries()) {
+    const fileBuffer = Buffer.from(attachment.contentBase64, "base64");
+    if (
+      fileBuffer.length === 0 ||
+      fileBuffer.toString("base64") !== attachment.contentBase64
+    ) {
+      throw badRequest("Attachment content must be valid, non-empty base64");
+    }
+
+    uploadedAttachments.push(
+      await uploadTicketAttachment(
+        attachment.fileName,
+        attachment.mimeType,
+        fileBuffer,
+        index,
+      ),
+    );
+  }
+
+  return uploadedAttachments;
+}
+
 export default {
   async create(req: Request, h: ResponseToolkit) {
-    const input = parse(createSchema, req.payload);
-    const result = await createTicket(credentials(req), input);
+    const rawPayload = (req.payload || {}) as Record<string, unknown>;
+    const rawAttachments = parseJsonField(rawPayload.attachments);
+    const attachmentItems =
+      rawAttachments == null
+        ? []
+        : Array.isArray(rawAttachments)
+          ? rawAttachments
+          : [rawAttachments];
+    const files = attachmentItems.filter(
+      (attachment): attachment is Readable => attachment instanceof Readable,
+    );
+    const base64Items = attachmentItems.filter(
+      (attachment) =>
+        typeof attachment === "object" &&
+        attachment !== null &&
+        "contentBase64" in attachment,
+    );
+    const existingAttachments = attachmentItems.filter(
+      (attachment) =>
+        !(attachment instanceof Readable) && !base64Items.includes(attachment),
+    );
+    const base64Result = z
+      .array(base64AttachmentSchema)
+      .max(10)
+      .safeParse(base64Items);
+    if (!base64Result.success) {
+      throw badRequest(
+        base64Result.error.issues[0]?.message || "Invalid base64 attachment",
+      );
+    }
+
+    const input = parse(createSchema, {
+      ...rawPayload,
+      attachments: existingAttachments,
+    });
+
+    if (
+      (input.attachments?.length || 0) +
+        files.length +
+        base64Result.data.length >
+      10
+    ) {
+      throw badRequest("A ticket can have at most 10 attachments");
+    }
+
+    const uploadedAttachments = [
+      ...(await uploadTicketAttachments(files)),
+      ...(await uploadBase64TicketAttachments(base64Result.data)),
+    ];
+    const result = await createTicket(credentials(req), {
+      ...input,
+      attachments: [...(input.attachments || []), ...uploadedAttachments],
+    });
     return h
       .response({
         success: true,

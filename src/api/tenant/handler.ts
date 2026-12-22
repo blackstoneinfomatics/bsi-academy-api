@@ -22,6 +22,58 @@ import {
 import { zodTenantSchema } from "../../models/tenants";
 import { throwError } from "../../helpers/throwError";
 import { tenantDashboardMessages, tenantsMessages } from "../../config/messages";
+import {
+  getMyCurrentMonthSupervisorAttendanceSummary,
+  getMySupervisorAttendanceHistory,
+  getSupervisorAttendanceRecordById,
+  getTodaySupervisorAttendance,
+  recordSupervisorAttendance,
+  SupervisorAttendanceAction,
+} from "../../operations/supervisorAttendance";
+import { Readable } from "stream";
+import { uploadFileToSharePoint } from "../../shared/sharepoint";
+
+async function streamToBuffer(stream: Readable): Promise<Buffer> {
+  const chunks: Uint8Array[] = [];
+
+  return new Promise((resolve, reject) => {
+    stream.on("data", (chunk: Buffer | string) =>
+      chunks.push(
+        Uint8Array.from(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)),
+      ),
+    );
+    stream.on("error", reject);
+    stream.on("end", () => resolve(Buffer.concat(chunks)));
+  });
+}
+
+async function uploadTenantFile(
+  file: unknown,
+  fieldName: string,
+): Promise<string | undefined> {
+  if (!file) {
+    return undefined;
+  }
+
+  if (typeof file === "string") {
+    return file;
+  }
+
+  const originalFileName =
+    (file as { hapi?: { filename?: string }; filename?: string }).hapi?.filename ||
+    (file as { filename?: string }).filename;
+
+  if (!originalFileName) {
+    throw new Error("Uploaded tenant file is missing its filename");
+  }
+
+  const fileBuffer = Buffer.isBuffer(file)
+    ? file
+    : await streamToBuffer(file as Readable);
+  const fileName = `${fieldName}-${Date.now()}-${originalFileName}`;
+  const uploadedFile = await uploadFileToSharePoint(fileBuffer, fileName);
+  return uploadedFile.fileId;
+}
 
 // Input Validation for Create a tenant settings
 const createInputValidation = z.object({
@@ -118,6 +170,47 @@ export const getTenantUsersValidation = z.object({
     sortOrder: z.enum(["asc", "desc"]).default("desc"),
   }),
 });
+
+const tenantAttendanceInputValidation = z.object({
+  action: z.enum(["CHECK_IN", "CHECK_OUT"]),
+}).strict();
+
+const getTenantUserIdentity = (credentials: unknown) => {
+  if (!credentials || typeof credentials !== "object") {
+    return null;
+  }
+
+  const outer = credentials as Record<string, unknown>;
+  const claims =
+    outer.credentials && typeof outer.credentials === "object"
+      ? (outer.credentials as Record<string, unknown>)
+      : outer;
+  const subject = [claims.sub, claims.userId, claims.id].find(
+    (value): value is string =>
+      typeof value === "string" && value.trim().length > 0
+  );
+  if (!subject) {
+    return null;
+  }
+
+  const roles = Array.isArray(claims.role)
+    ? claims.role.filter(
+        (role): role is string =>
+          typeof role === "string" && role.trim().length > 0
+      ).map((role) => role.trim())
+    : typeof claims.role === "string" && claims.role.trim().length > 0
+      ? [claims.role.trim()]
+      : [];
+
+  return {
+    subject: subject.trim(),
+    roles,
+    tenantId:
+      typeof claims.tenantId === "string" && claims.tenantId.trim()
+        ? claims.tenantId.trim()
+        : undefined,
+  };
+};
 
 // Shared response/error shape for the tenant dashboard endpoints.
 const respondTenantDashboard = async <T>(
@@ -231,58 +324,259 @@ const createTenantInputValidation = z.object({
 
 export default {
 
+  async getTodaySupervisorAttendance(req: Request, h: ResponseToolkit) {
+    const identity = getTenantUserIdentity(req.auth.credentials);
+    if (!identity?.tenantId) {
+      return h.response({
+        success: false,
+        message: "Authenticated tenant identity is missing",
+      }).code(401);
+    }
+
+    try {
+      const attendance = await getTodaySupervisorAttendance(identity.tenantId);
+      return h.response({
+        success: true,
+        message: "Today's tenant attendance fetched successfully",
+        data: attendance,
+      }).code(200);
+    } catch (error: unknown) {
+      if (
+        error instanceof Error &&
+        "isBoom" in error &&
+        error.isBoom === true &&
+        "output" in error &&
+        typeof error.output === "object" &&
+        error.output !== null &&
+        "statusCode" in error.output &&
+        typeof error.output.statusCode === "number"
+      ) {
+        return h.response({
+          success: false,
+          message: error.message,
+        }).code(error.output.statusCode);
+      }
+      console.error("Get tenant attendance error:", error);
+      return h.response({
+        success: false,
+        message: "Unable to fetch tenant attendance",
+      }).code(500);
+    }
+  },
+
+  async getMySupervisorAttendanceHistory(req: Request, h: ResponseToolkit) {
+    const identity = getTenantUserIdentity(req.auth.credentials);
+    if (!identity?.tenantId || identity.roles.length === 0) {
+      return h.response({
+        success: false,
+        message: "Authenticated tenant identity or role is missing",
+      }).code(401);
+    }
+
+    try {
+      const attendance = await getMySupervisorAttendanceHistory(
+        identity.subject,
+        identity.tenantId,
+        identity.roles
+      );
+      return h.response({
+        success: true,
+        message: "Supervisor attendance history fetched successfully",
+        data: attendance,
+      }).code(200);
+    } catch (error: unknown) {
+      if (
+        error instanceof Error &&
+        "isBoom" in error &&
+        error.isBoom === true &&
+        "output" in error &&
+        typeof error.output === "object" &&
+        error.output !== null &&
+        "statusCode" in error.output &&
+        typeof error.output.statusCode === "number"
+      ) {
+        return h.response({
+          success: false,
+          message: error.message,
+        }).code(error.output.statusCode);
+      }
+      console.error("Get supervisor attendance history error:", error);
+      return h.response({
+        success: false,
+        message: "Unable to fetch supervisor attendance history",
+      }).code(500);
+    }
+  },
+
+  async getMyCurrentMonthSupervisorAttendanceSummary(
+    req: Request,
+    h: ResponseToolkit
+  ) {
+    const identity = getTenantUserIdentity(req.auth.credentials);
+    if (!identity?.tenantId || identity.roles.length === 0) {
+      return h.response({
+        success: false,
+        message: "Authenticated tenant identity or role is missing",
+      }).code(401);
+    }
+
+    try {
+      const summary = await getMyCurrentMonthSupervisorAttendanceSummary(
+        identity.subject,
+        identity.tenantId,
+        identity.roles
+      );
+      return h.response({
+        success: true,
+        message: "Current month attendance summary fetched successfully",
+        data: summary,
+      }).code(200);
+    } catch (error: unknown) {
+      if (
+        error instanceof Error &&
+        "isBoom" in error &&
+        error.isBoom === true &&
+        "output" in error &&
+        typeof error.output === "object" &&
+        error.output !== null &&
+        "statusCode" in error.output &&
+        typeof error.output.statusCode === "number"
+      ) {
+        return h.response({
+          success: false,
+          message: error.message,
+        }).code(error.output.statusCode);
+      }
+      console.error("Get current month attendance summary error:", error);
+      return h.response({
+        success: false,
+        message: "Unable to fetch current month attendance summary",
+      }).code(500);
+    }
+  },
+
+  async getSupervisorAttendanceRecordById(req: Request, h: ResponseToolkit) {
+    const identity = getTenantUserIdentity(req.auth.credentials);
+    if (!identity?.tenantId) {
+      return h.response({
+        success: false,
+        message: "Authenticated tenant identity is missing",
+      }).code(401);
+    }
+
+    try {
+      const attendance = await getSupervisorAttendanceRecordById(
+        String(req.params.id),
+        identity.tenantId
+      );
+      return h.response({
+        success: true,
+        message: "Supervisor attendance fetched successfully",
+        data: attendance,
+      }).code(200);
+    } catch (error: unknown) {
+      if (
+        error instanceof Error &&
+        "isBoom" in error &&
+        error.isBoom === true &&
+        "output" in error &&
+        typeof error.output === "object" &&
+        error.output !== null &&
+        "statusCode" in error.output &&
+        typeof error.output.statusCode === "number"
+      ) {
+        return h.response({
+          success: false,
+          message: error.message,
+        }).code(error.output.statusCode);
+      }
+      console.error("Get supervisor attendance by ID error:", error);
+      return h.response({
+        success: false,
+        message: "Unable to fetch supervisor attendance",
+      }).code(500);
+    }
+  },
+
+  async recordSupervisorAttendance(req: Request, h: ResponseToolkit) {
+    const parsedPayload = tenantAttendanceInputValidation.safeParse(req.payload);
+    if (!parsedPayload.success) {
+      return h.response({
+        success: false,
+        message: "Invalid attendance action",
+        errors: parsedPayload.error.issues,
+      }).code(400);
+    }
+
+    const identity = getTenantUserIdentity(req.auth.credentials);
+    if (!identity) {
+      return h.response({
+        success: false,
+        message: "Authenticated tenant user identity is missing",
+      }).code(401);
+    }
+
+    try {
+      const attendance = await recordSupervisorAttendance(
+        identity.subject,
+        identity.tenantId,
+        parsedPayload.data.action as SupervisorAttendanceAction
+      );
+      return h.response({
+        success: true,
+        message: parsedPayload.data.action === "CHECK_IN"
+          ? "Checked in successfully"
+          : "Checked out successfully",
+        data: attendance,
+      }).code(parsedPayload.data.action === "CHECK_IN" ? 201 : 200);
+    } catch (error: any) {
+      if (error?.isBoom) {
+        return h.response({
+          success: false,
+          message: error.message,
+        }).code(error.output.statusCode);
+      }
+      console.error("Tenant user attendance error:", error);
+      return h.response({
+        success: false,
+        message: "Unable to record attendance",
+      }).code(500);
+    }
+  },
+
   //create new tenant
 
   async createTenant(req: Request, h: ResponseToolkit) {
     const raw: any = req.payload || {};
-    console.log(
-  "PAYLOAD KEYS:",
-  Object.keys(raw)
-);
-
-console.log(
-  "TENANT LOGO:",
-  raw.tenantLogo
-);
-
-console.log(
-  "REG CERT:",
-  raw.companyRegistrationCertificate
-);
-
-console.log(
-  "GST CERT:",
-  raw.gstCertificate
-);
-
-console.log(
-  "ADDRESS PROOF:",
-  raw.addressProof
-);
-console.log("RAW PAYLOAD:", raw);
-const validationPayload = {
-  payload: {
-    ...raw,
-
-    tenantLogo:
-      raw.tenantLogo?.hapi?.filename || "",
-
-    companyRegistrationCertificate:
-      raw.companyRegistrationCertificate?.hapi?.filename || "",
-
-    gstCertificate:
-      raw.gstCertificate?.hapi?.filename || "",
-
-    addressProof:
-      raw.addressProof?.hapi?.filename || "",
-  },
-};
-
-console.log("VALIDATION PAYLOAD:", validationPayload);
-   const { payload } = createTenantInputValidation.parse(validationPayload); 
+    const validationPayload = {
+      payload: {
+        ...raw,
+        tenantLogo: raw.tenantLogo?.hapi?.filename || raw.tenantLogo?.filename || "",
+        companyRegistrationCertificate:
+          raw.companyRegistrationCertificate?.hapi?.filename ||
+          raw.companyRegistrationCertificate?.filename ||
+          "",
+        gstCertificate:
+          raw.gstCertificate?.hapi?.filename ||
+          raw.gstCertificate?.filename ||
+          "",
+        addressProof:
+          raw.addressProof?.hapi?.filename || raw.addressProof?.filename || "",
+      },
+    };
+    const { payload } = createTenantInputValidation.parse(validationPayload);
+    const [tenantLogo, companyRegistrationCertificate, gstCertificate, addressProof] =
+      await Promise.all([
+        uploadTenantFile(raw.tenantLogo, "tenant-logo"),
+        uploadTenantFile(
+          raw.companyRegistrationCertificate,
+          "company-registration-certificate",
+        ),
+        uploadTenantFile(raw.gstCertificate, "gst-certificate"),
+        uploadTenantFile(raw.addressProof, "address-proof"),
+      ]);
     const {
     tenantName,
-    tenantLogo,
     organizationName,
     phoneNumber,
     mobileNumber,
@@ -299,8 +593,6 @@ console.log("VALIDATION PAYLOAD:", validationPayload);
     postalCode,
     country,
     isBackup,
-    companyRegistrationCertificate,
-    addressProof,
     plan,
     timeZone,
     currency,
@@ -326,6 +618,7 @@ console.log("VALIDATION PAYLOAD:", validationPayload);
       country,
       isBackup,
       companyRegistrationCertificate,
+      gstCertificate,
       addressProof,
       plan,
       timeZone,

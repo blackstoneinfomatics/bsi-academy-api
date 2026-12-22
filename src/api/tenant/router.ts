@@ -7,6 +7,71 @@ const register = async (server: Server): Promise<void> => {
   const routes: ServerRoute[] = [
 
    {
+  method: 'GET',
+  path: '/tenant/supervisor-attendance/role/monthly-summary',
+  options: {
+    handler: handler.getMyCurrentMonthSupervisorAttendanceSummary,
+    description: 'Get current month attendance summary for the authenticated tenant user',
+    tags: ['api', 'tenant', 'attendance'],
+    auth: {
+      strategies: ['jwt'],
+    },
+  },
+},
+
+   {
+  method: 'GET',
+  path: '/tenant/supervisor-attendance/{id}',
+  options: {
+    handler: handler.getSupervisorAttendanceRecordById,
+    description: 'Get supervisor attendance record by ID',
+    tags: ['api', 'tenant', 'attendance'],
+    auth: {
+      strategies: ['jwt'],
+    },
+  },
+},
+
+   {
+  method: 'GET',
+  path: '/tenant/supervisor-attendance/role',
+  options: {
+    handler: handler.getMySupervisorAttendanceHistory,
+    description: 'Get attendance history for the authenticated tenant user',
+    tags: ['api', 'tenant', 'attendance'],
+    auth: {
+      strategies: ['jwt'],
+    },
+  },
+},
+
+   {
+  method: 'GET',
+  path: '/tenant/supervisor-attendance',
+  options: {
+    handler: handler.getTodaySupervisorAttendance,
+    description: "Get today's tenant user attendance",
+    tags: ['api', 'tenant', 'attendance'],
+    auth: {
+      strategies: ['jwt'],
+    },
+  },
+},
+
+   {
+  method: 'POST',
+  path: '/tenant/supervisor-attendance',
+  options: {
+    handler: handler.recordSupervisorAttendance,
+    description: 'Record attendance with a 10-minute check-in grace period and hours-based pay classification',
+    tags: ['api', 'tenant', 'attendance'],
+    auth: {
+      strategies: ['jwt'],
+    },
+  },
+},
+
+   {
   method: 'POST',
   path: '/tenant',
   options: {
@@ -16,8 +81,8 @@ const register = async (server: Server): Promise<void> => {
 
     payload: {
       parse: true,
-      multipart: true,
       output: 'stream',
+      multipart: { output: 'stream' },
       allow: 'multipart/form-data',
       maxBytes: 15 * 1024 * 1024,
     },

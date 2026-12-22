@@ -7,13 +7,19 @@ import { notFound } from "@hapi/boom";
 import { addMeetingMessages, ClassSchedulesMessages } from "../../config/messages";
 import { checkMeetingConflict, getMeetingById, mergeMeetingPayload } from "../../shared/utils/meetingUtils";
 import { supervisorAddMeeting } from "../../kafka/producers/supervisorProducer";
-import { ITeacher, IParticipant, IOrganizer } from "../../../types/models.types";
+import {
+  ITeacher,
+  IParticipant,
+  IOrganizer,
+} from "../../../types/models.types";
 import { academicAvailableTeachers } from "../../kafka/producers/academicProducer";
+import { sendNotification } from "../../operations/notification";
 
 
 const createInputValidation = z.object({
   payload: zodAddMeetingSchema.pick({
     meetingName: true,
+    tenantId: true,
     meetingId: true,
     selectedDate: true,
     startTime: true,
@@ -33,11 +39,69 @@ const createInputValidation = z.object({
 });
 
 export const updateMeetingInputValidation = z.object({
-  selectedDate: z.string().optional(),
-  startTime: z.string().optional(),
-  endTime: z.string().optional(),
+  selectedDate: z
+    .string()
+    .refine((value) => !Number.isNaN(Date.parse(value)), "Invalid meeting date")
+    .optional(),
+  startTime: z.string().regex(/^([01]\d|2[0-3]):([0-5]\d)$/).optional(),
+  endTime: z.string().regex(/^([01]\d|2[0-3]):([0-5]\d)$/).optional(),
   description: z.string().optional(),
 });
+
+const meetingMinutesUpdateInputValidation = z
+  .object({
+    meetingminutes: z.string().optional(),
+    meetingStatus: z.string().optional(),
+    duration: z.string().optional(),
+    teacher: z
+      .array(
+        z.object({
+          teacherId: z.string().optional(),
+          teacherName: z.string().optional(),
+          teacherEmail: z.string().optional(),
+          attendee: z.string().optional(),
+        })
+      )
+      .optional(),
+    organizer: z
+      .object({
+        attendanceStatus: z.enum(["present", "absent"]),
+        minutesAttended: z.number().finite().min(0),
+      }),
+    participants: z
+      .array(
+        z.object({
+          participantId: z.string().min(1),
+          attendanceStatus: z.enum(["present", "absent"]),
+          minutesAttended: z.number().finite().min(0),
+        })
+      ),
+    updatedBy: z.string().optional(),
+  })
+  .superRefine((payload, context) => {
+    if (
+      payload.organizer.attendanceStatus === "absent" &&
+      payload.organizer.minutesAttended > 0
+    ) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["organizer", "minutesAttended"],
+        message: "Minutes attended must be 0 when the organizer is absent",
+      });
+    }
+    payload.participants.forEach((participant, index) => {
+      if (
+        participant.attendanceStatus === "absent" &&
+        participant.minutesAttended > 0
+      ) {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["participants", index, "minutesAttended"],
+          message: "Minutes attended must be 0 when the participant is absent",
+        });
+      }
+    });
+  });
 
 
  
@@ -89,11 +153,12 @@ export default {
         : [];
   
       // 🧠 Shared meetingId for all records
-      const meetingId = payload.meetingId || `ALFMT-${String(Math.floor(1 + Math.random() * 99)).padStart(2, '0')}`;
+      const meetingId = payload.meetingId || `MEET-${String(Math.floor(1 + Math.random() * 99)).padStart(2, '0')}`;
   
       // ✅ Create per-participant records in service
       const meetingResult = await createMeeting({
         meetingName: payload.meetingName,
+        tenantId: payload.tenantId,
         meetingId,
         selectedDate: payload.selectedDate,
         startTime: payload.startTime,
@@ -113,6 +178,72 @@ export default {
       if ((meetingResult as any)?.error) {
         return h.response({ error: (meetingResult as any).error }).code(400);
       }
+
+      const receiverIds = [
+        ...new Set(
+          participants
+            .map((participant) => participant.participantId)
+            .filter((participantId): participantId is string =>
+              typeof participantId === "string" && participantId.trim().length > 0
+            )
+        ),
+      ].filter((participantId) => participantId !== organizer?.organizerId);
+
+      if (receiverIds.length > 0) {
+        const savedMeetings = Array.isArray(meetingResult)
+          ? meetingResult
+          : [meetingResult];
+        const firstMeeting = savedMeetings[0] as any;
+        const meetingDate = firstMeeting?.selectedDate
+          ? new Date(firstMeeting.selectedDate)
+          : new Date(payload.selectedDate);
+        const meetingDateText = Number.isNaN(meetingDate.getTime())
+          ? String(payload.selectedDate)
+          : meetingDate.toLocaleDateString("en-GB");
+        const notificationMeetingId =
+          firstMeeting?.meetingId || meetingId;
+
+        try {
+          const notificationResult = await sendNotification(
+            {
+              title: `New meeting: ${payload.meetingName}`,
+              messages:
+                `${organizer?.organizerName || payload.createdBy} scheduled ` +
+                `"${payload.meetingName}" on ${meetingDateText} ` +
+                `from ${payload.startTime} to ${payload.endTime}.`,
+              receiverId: receiverIds,
+              notificationType: "MEETING_CREATED",
+              senderId: organizer?.organizerId || payload.createdBy,
+              senderTenantId: payload.tenantId,
+              senderName: organizer?.organizerName || payload.createdBy,
+              senderEmail:
+                organizer?.organizerEmail || "system@local",
+              requestId: notificationMeetingId,
+              actionUrl: `/meeting/${notificationMeetingId}`,
+              metadata: {
+                meetingId: notificationMeetingId,
+                meetingName: payload.meetingName,
+                selectedDate: meetingDate.toISOString(),
+                startTime: payload.startTime,
+                endTime: payload.endTime,
+              },
+            },
+            { kind: "system" }
+          );
+
+          if (!notificationResult.success) {
+            console.error(
+              "Meeting created, but participant notifications failed:",
+              notificationResult
+            );
+          }
+        } catch (notificationError) {
+          console.error(
+            "Meeting created, but participant notifications could not be delivered:",
+            notificationError
+          );
+        }
+      }
   
       return h
         .response({
@@ -131,17 +262,38 @@ export default {
   
 ,
 async getAllMeetings(req: Request, h: ResponseToolkit) {
-  const { supervisorId, offset, limit, sortBy } = req.query;
+  const query = req.query as Record<string, unknown>;
+  const requestedSupervisorId =
+    typeof query.supervisorId === "string" ? query.supervisorId.trim() : "";
+  const outerCredentials = req.auth.credentials as Record<string, unknown>;
+  const credentials =
+    outerCredentials.credentials &&
+    typeof outerCredentials.credentials === "object"
+      ? (outerCredentials.credentials as Record<string, unknown>)
+      : outerCredentials;
+  const tenantId =
+    typeof credentials.tenantId === "string"
+      ? credentials.tenantId.trim()
+      : "";
+  const authenticatedUserId =
+    typeof credentials.userId === "string"
+      ? credentials.userId.trim()
+      : typeof credentials.sub === "string"
+        ? credentials.sub.trim()
+        : "";
 
-  // if (!supervisorId) {
-  //   return h.response({ message: "supervisorId is required" }).code(400);
-  // }
+  if (!tenantId || (!requestedSupervisorId && !authenticatedUserId)) {
+    return h
+      .response({ message: "Authenticated meeting identity is missing" })
+      .code(401);
+  }
 
   const queryForService = {
-    supervisorId,
-    offset: offset ? String(offset) : null,
-    limit: limit ? String(limit) : null,
-    sortBy: sortBy ?? "createdDate",
+    tenantId,
+    supervisorId: requestedSupervisorId || authenticatedUserId,
+    offset: query.offset ? String(query.offset) : null,
+    limit: query.limit ? String(query.limit) : null,
+    sortBy: typeof query.sortBy === "string" ? query.sortBy : "createdDate",
   };
 
   return getAllMeetingRecords(queryForService);
@@ -187,7 +339,16 @@ async updateMeetingRecordById(req: Request, h: ResponseToolkit) {
 
     // 🟡 Step 1: Validate payload (ONLY allowed fields)
     console.log("🟡 Step 1: Validating payload");
-    const validatedPayload = updateMeetingInputValidation.parse(payload);
+    const validation = updateMeetingInputValidation.safeParse(payload);
+    if (!validation.success) {
+      return h
+        .response({
+          message: "Invalid meeting update payload",
+          errors: validation.error.issues,
+        })
+        .code(400);
+    }
+    const validatedPayload = validation.data;
     console.log("✅ Validated Payload:", validatedPayload);
 
     // 🟡 Step 2: Fetch meeting from DB
@@ -210,6 +371,12 @@ async updateMeetingRecordById(req: Request, h: ResponseToolkit) {
     const newStart = validatedPayload.startTime ?? meeting.startTime;
     const newEnd = validatedPayload.endTime ?? meeting.endTime;
 
+    if (newEnd <= newStart) {
+      return h
+        .response({ message: "End time must be after start time" })
+        .code(400);
+    }
+
     const isTimeChanged =
       newDate.getTime() !== meeting.selectedDate.getTime() ||
       newStart !== meeting.startTime ||
@@ -221,29 +388,37 @@ async updateMeetingRecordById(req: Request, h: ResponseToolkit) {
     if (isTimeChanged) {
       console.log("🟠 Time changed → checking conflicts");
 
-      // ✅ Teacher = participant[0]
-      const teacher = meeting.participants?.[0];
-      if (!teacher?.participantId) {
+      const teacherIds = [
+        ...new Set([
+          ...(meeting.participants ?? [])
+            .filter((participant) => participant.role === "teacher")
+            .map((participant) => participant.participantId),
+          ...(meeting.teacher ?? []).map((teacher) => teacher.teacherId),
+        ].filter((teacherId): teacherId is string => Boolean(teacherId))),
+      ];
+
+      if (teacherIds.length === 0) {
         return h
           .response({ message: "Teacher not found for this meeting" })
           .code(400);
       }
 
-      if (!meeting.organizer?.organizerId) {
-        return h
-          .response({ message: "Organizer not found for this meeting" })
-          .code(400);
-      }
-
-      const hasConflict = await checkMeetingConflict(
-        teacher.participantId,
-        meeting.organizer.organizerId,
-        " ",
-        newDate.toISOString(),
-        newStart,
-        newEnd,
-        req.params.meetingId
+      const conflicts = await Promise.all(
+        teacherIds.map((teacherId) =>
+          checkMeetingConflict(
+            teacherId,
+            meeting.organizer?.organizerId,
+            undefined,
+            newDate.toISOString(),
+            newStart,
+            newEnd,
+            String(meeting._id),
+            meeting.tenantId,
+            meeting.meetingId
+          )
+        )
       );
+      const hasConflict = conflicts.some(Boolean);
 
       console.log("🔥 Conflict result:", hasConflict);
 
@@ -288,6 +463,84 @@ async updateMeetingRecordById(req: Request, h: ResponseToolkit) {
       return h.response({ message: "Meeting not found" }).code(404);
     }
 
+    if (isTimeChanged) {
+      const receiverIds = [
+        ...new Set(
+          [
+            ...(meeting.participants ?? []).map(
+              (participant) => participant.participantId
+            ),
+            ...(meeting.teacher ?? []).map((teacher) => teacher.teacherId),
+          ]
+            .filter(
+              (participantId): participantId is string =>
+                typeof participantId === "string" &&
+                participantId.trim().length > 0
+            )
+        ),
+      ].filter(
+        (participantId) => participantId !== meeting.organizer?.organizerId
+      );
+
+      if (receiverIds.length > 0) {
+        const previousDate = new Date(meeting.selectedDate);
+        const formatDate = (date: Date) =>
+          Number.isNaN(date.getTime())
+            ? "unknown date"
+            : date.toLocaleDateString("en-GB");
+        const previousSchedule = {
+          selectedDate: formatDate(previousDate),
+          startTime: meeting.startTime,
+          endTime: meeting.endTime,
+        };
+        const newSchedule = {
+          selectedDate: formatDate(newDate),
+          startTime: newStart,
+          endTime: newEnd,
+        };
+
+        try {
+          const notificationResult = await sendNotification(
+            {
+              title: `Meeting rescheduled: ${meeting.meetingName}`,
+              messages:
+                `"${meeting.meetingName}" was rescheduled from ` +
+                `${previousSchedule.selectedDate}, ${previousSchedule.startTime}–${previousSchedule.endTime} ` +
+                `to ${newSchedule.selectedDate}, ${newSchedule.startTime}–${newSchedule.endTime}.`,
+              receiverId: receiverIds,
+              notificationType: "MEETING_RESCHEDULED",
+              senderId: meeting.organizer?.organizerId || "system",
+              senderTenantId: meeting.tenantId,
+              senderName: meeting.organizer?.organizerName || "System",
+              senderEmail:
+                meeting.organizer?.organizerEmail || "system@local",
+              requestId: meeting.meetingId,
+              actionUrl: `/meeting/${meeting.meetingId}`,
+              metadata: {
+                meetingId: meeting.meetingId,
+                meetingName: meeting.meetingName,
+                previousSchedule,
+                newSchedule,
+              },
+            },
+            { kind: "system" }
+          );
+
+          if (!notificationResult.success) {
+            console.error(
+              "Meeting rescheduled, but participant notifications failed:",
+              notificationResult
+            );
+          }
+        } catch (notificationError) {
+          console.error(
+            "Meeting rescheduled, but participant notifications could not be delivered:",
+            notificationError
+          );
+        }
+      }
+    }
+
     console.log("✅ Meeting updated successfully");
 
     return h.response({
@@ -300,8 +553,6 @@ async updateMeetingRecordById(req: Request, h: ResponseToolkit) {
     return h.response({ message: "Internal Server Error" }).code(500);
   }
 }
-
-
 ,
 
 
@@ -310,15 +561,68 @@ async updateMeetingRecordById(req: Request, h: ResponseToolkit) {
 async updateMeetingMinutesRecordById(req: Request, h: ResponseToolkit) {
   try {
     const meetingId = req.params.meetingbyId;
-    const payload = req.payload as any;
-const result = await updateMeetingMinutesAndAttendees(
-  meetingId,
-  payload?.meetingminutes,
-  payload?.meetingStatus,
-  payload?.duration,
-  Array.isArray(payload?.teacher) ? payload.teacher : [],
-  payload?.updatedBy
-);
+    const validation = meetingMinutesUpdateInputValidation.safeParse(
+      req.payload
+    );
+    if (!validation.success) {
+      return h
+        .response({
+          message: "Invalid meeting minutes update payload",
+          errors: validation.error.issues,
+        })
+        .code(400);
+    }
+    const payload = validation.data;
+
+    const meeting = await getMeetingById(meetingId);
+    if (!meeting) {
+      return h.response({ message: "Meeting not found" }).code(404);
+    }
+
+    const meetingData = meeting.toObject();
+    const existingParticipants = meetingData.participants ?? [];
+    const attendanceById = new Map(
+      payload.participants.map((participant) => [
+        participant.participantId,
+        participant,
+      ])
+    );
+    const existingIds = existingParticipants.map(
+      (participant) => participant.participantId
+    );
+
+    if (
+      !meetingData.organizer ||
+      existingIds.some((id) => !id || !attendanceById.has(id)) ||
+      attendanceById.size !== existingIds.length ||
+      attendanceById.size !== payload.participants.length
+    ) {
+      return h
+        .response({
+          message:
+            "Attendance must include the meeting organizer and every participant exactly once",
+        })
+        .code(400);
+    }
+
+    const organizer = { ...meetingData.organizer, ...payload.organizer };
+    const participants: IParticipant[] = existingParticipants.map(
+      (participant) => ({
+        ...participant,
+        ...attendanceById.get(participant.participantId ?? ""),
+      })
+    );
+
+    const result = await updateMeetingMinutesAndAttendees(
+      meetingId,
+      payload.meetingminutes,
+      payload.meetingStatus,
+      payload.duration,
+      payload.teacher,
+      payload.updatedBy,
+      organizer,
+      participants
+    );
 
 
     if (!result) {

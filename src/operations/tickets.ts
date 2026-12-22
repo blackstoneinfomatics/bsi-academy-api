@@ -1,10 +1,11 @@
 import { badRequest, conflict, forbidden, notFound } from "@hapi/boom";
 import { Types, type FilterQuery, type UpdateQuery } from "mongoose";
 import { v4 as uuidv4 } from "uuid";
-import type { ITicketAttachment } from "../../types/models.types";
+import type { ITicket, ITicketAttachment } from "../../types/models.types";
 import ClassScheduleModel from "../models/classShedule";
 import AlStudentModel from "../models/alstudents";
 import { Lookup } from "../models/lookup";
+import RecruitmentModel from "../models/recruitment";
 import RoleAccessModel from "../models/roleacces";
 import StudentModel from "../models/student";
 import TenantModel from "../models/tenants";
@@ -299,12 +300,12 @@ const accountFromCredentials = async (
     throw forbidden("No role is configured for this account");
   }
 
-  console.info("[tickets:identity] Resolved account custom user ID", {
-    userId: account.userId,
-    accountType: user ? "user" : "trialMember",
-    tenantId: account.tenantId,
-    roles: account.role,
-  });
+  // console.info("[tickets:identity] Resolved account custom user ID", {
+  //   userId: account.userId,
+  //   accountType: user ? "user" : "trialMember",
+  //   tenantId: account.tenantId,
+  //   roles: account.role,
+  // });
   return {
     account,
     actor: {
@@ -381,10 +382,55 @@ const assignedRecipients = async (
 
   let recipientRole: string;
 
-if (actorRoles.includes("STUDENT")) {
+  if (actorRoles.includes("STUDENT")) {
     recipientRole = "TEACHER";
   } else if (actorRoles.includes("TEACHER")) {
-    recipientRole = "ADMIN";
+    const recruitment = await RecruitmentModel.findOne({
+      tenantId: actor.tenantId,
+      candidateId: actor.userId,
+      applicationStatus: "APPROVED",
+    })
+      .select("supervisor.supervisorId")
+      .lean()
+      .exec();
+    const supervisorId = recruitment?.supervisor?.supervisorId;
+    if (!supervisorId || !Types.ObjectId.isValid(supervisorId)) {
+      throw conflict("No valid supervisor is assigned to this teacher");
+    }
+
+    const supervisorIdentity = Types.ObjectId.isValid(supervisorId)
+      ? [
+          { _id: new Types.ObjectId(supervisorId) },
+          { userId: supervisorId },
+        ]
+      : [{ userId: supervisorId }];
+    const supervisor = await UserModel.findOne({
+      tenantId: actor.tenantId,
+      $or: supervisorIdentity,
+    })
+      .select("userId role status")
+      .lean()
+      .exec();
+    const supervisorRoleValue: unknown = supervisor?.role;
+    const supervisorRoles =
+      typeof supervisorRoleValue === "string"
+        ? [supervisorRoleValue]
+        : Array.isArray(supervisorRoleValue)
+          ? supervisorRoleValue.filter(
+              (role): role is string => typeof role === "string",
+            )
+          : [];
+    if (!supervisor?.userId) {
+      throw conflict("The assigned supervisor account was not found in this tenant");
+    }
+    if (normalized(supervisor.status) !== "ACTIVE") {
+      throw conflict("The assigned supervisor account is inactive");
+    }
+    if (!supervisorRoles.some((role) => normalized(role) === "SUPERVISOR")) {
+      throw conflict("The assigned account does not have the SUPERVISOR role");
+    }
+
+    return { role: "SUPERVISOR", userIds: [supervisor.userId] };
   } else if (actorRoles.includes("ADMIN")) {
     recipientRole = "SUPERADMIN";
   } else if (actorRoles.includes("SUPERADMIN")) {
@@ -762,7 +808,12 @@ export const createTicket = async (
       ticketNumber: `TKT-${uuidv4().slice(0, 6).toUpperCase()}`,
         tenantId: actor.tenantId,
         createdBy: actor.userId,
-        createdByRole: actor.role[0],
+        createdByRole:
+          assignment.role === "SUPERVISOR"
+            ? "TEACHER"
+            : assignment.role === "TEACHER"
+              ? "STUDENT"
+              : actor.role[0],
         recipientRole: assignment.role,
         recipientIds,
         currentAssignedRole: assignment.role,
@@ -1006,6 +1057,50 @@ export const listTickets = async (
 };
 
 
+const getTicketAccountNames = async (
+  tenantId: string,
+  accountIds: string[],
+): Promise<Map<string, string>> => {
+  const uniqueIds = [...new Set(accountIds.filter(Boolean))];
+  if (!uniqueIds.length) return new Map();
+
+  const [users, trialMembers, alStudents] = await Promise.all([
+    UserModel.find({
+      tenantId,
+      userId: { $in: uniqueIds },
+    })
+      .select("userId userName")
+      .lean(),
+    TrialMemberModel.find({
+      tenantId,
+      userId: { $in: uniqueIds },
+    })
+      .select("userId userName")
+      .lean(),
+    AlStudentModel.find({
+      tenantId,
+      "student.studentId": { $in: uniqueIds },
+    })
+      .select("username student.studentId")
+      .lean(),
+  ]);
+
+  const accountNames = new Map<string, string>();
+  for (const account of [...users, ...trialMembers]) {
+    if (account.userId && account.userName && !accountNames.has(account.userId)) {
+      accountNames.set(account.userId, account.userName);
+    }
+  }
+  for (const student of alStudents) {
+    const studentId = student.student?.studentId;
+    if (studentId && student.username && !accountNames.has(studentId)) {
+      accountNames.set(studentId, student.username);
+    }
+  }
+
+  return accountNames;
+};
+
 export const getTicketDetails = async (
   credentials: unknown,
   ticketId: string,
@@ -1014,11 +1109,52 @@ export const getTicketDetails = async (
 
   const canManageTickets = await assertCanWriteTickets(actor);
 
-  return findAuthorizedTicket(
+  const ticket = await findAuthorizedTicket(
     actor,
     ticketId,
     canManageTickets,
   );
+  const ticketData = ticket.toObject();
+  const accountIds = [
+    ticket.acknowledgedBy,
+    ticket.resolvedBy,
+    ...(ticket.history ?? []).map((event) => event.fromUserId),
+  ].filter((id): id is string => Boolean(id));
+  const accountNames = await getTicketAccountNames(
+    ticket.tenantId,
+    accountIds,
+  );
+
+  const actionRole = (
+    action: "ACKNOWLEDGED" | "RESOLVED",
+    userId?: string,
+  ) =>
+    userId
+      ? [...(ticket.history ?? [])]
+          .reverse()
+          .find(
+            (event) =>
+              event.action === action && event.fromUserId === userId,
+          )?.fromRole ?? null
+      : null;
+
+  return {
+    ...ticketData,
+    acknowledgedByName: ticket.acknowledgedBy
+      ? accountNames.get(ticket.acknowledgedBy) ?? null
+      : null,
+    acknowledgedByRole: actionRole("ACKNOWLEDGED", ticket.acknowledgedBy),
+    resolvedByName: ticket.resolvedBy
+      ? accountNames.get(ticket.resolvedBy) ?? null
+      : null,
+    resolvedByRole: actionRole("RESOLVED", ticket.resolvedBy),
+    history: (ticketData.history ?? []).map(
+      (event: ITicket["history"][number]) => ({
+        ...event,
+        fromUserName: accountNames.get(event.fromUserId) ?? null,
+      }),
+    ),
+  };
 };
 
 
@@ -1188,6 +1324,33 @@ export const forwardTicket = async (
     throw conflict("Resolved tickets cannot be forwarded");
   }
 
+  let recipientRole = input.recipientRole;
+  const creatorRole = normalized(ticket.createdByRole);
+  if (creatorRole === "TEACHER" || creatorRole === "STUDENT") {
+    const currentRole = normalized(
+      ticket.currentAssignedRole || ticket.recipientRole || "",
+    );
+    if (!actor.role.some((role) => normalized(role) === currentRole)) {
+      throw forbidden("Your role does not match the ticket's current assignment");
+    }
+
+    const firstForwardRole =
+      creatorRole === "TEACHER" ? "SUPERVISOR" : "TEACHER";
+    const nextRole =
+      currentRole === firstForwardRole
+        ? "ADMIN"
+        : currentRole === "ADMIN"
+          ? "SUPERADMIN"
+          : null;
+    if (!nextRole) {
+      throw conflict("This ticket cannot be forwarded further");
+    }
+    if (normalized(input.recipientRole) !== nextRole) {
+      throw badRequest(`This ticket must be forwarded to ${nextRole}`);
+    }
+    recipientRole = nextRole;
+  }
+
   const recipientIds = [...new Set(input.recipientIds)];
 
   if (
@@ -1200,6 +1363,37 @@ export const forwardTicket = async (
     );
   }
 
+  if (creatorRole === "TEACHER" || creatorRole === "STUDENT") {
+    const rolePattern = roleMatcher(recipientRole);
+    const recipientQuery = {
+      userId: { $in: recipientIds },
+      status: { $regex: /^active$/i },
+      role: { $in: [rolePattern] },
+      ...(recipientRole === "SUPERADMIN" ? {} : { tenantId: actor.tenantId }),
+    };
+    const [users, trialMembers] = await Promise.all([
+      UserModel.find(recipientQuery).select("userId role").lean().exec(),
+      TrialMemberModel.find(recipientQuery)
+        .select("userId role")
+        .lean()
+        .exec(),
+    ]);
+    const eligibleRecipientIds = new Set(
+      [...users, ...trialMembers]
+        .filter((recipient) =>
+          recipient.role.some(
+            (role) => normalized(role) === normalized(recipientRole),
+          ),
+        )
+        .map((recipient) => recipient.userId),
+    );
+    if (recipientIds.some((id) => !eligibleRecipientIds.has(id))) {
+      throw badRequest(
+        `All recipients must be active users with the ${recipientRole} role`,
+      );
+    }
+  }
+
   const updated = await TicketModel.findOneAndUpdate(
     {
       ticketNumber: ticket.ticketNumber,
@@ -1209,9 +1403,9 @@ export const forwardTicket = async (
     },
     {
       $set: {
-        recipientRole: input.recipientRole,
+        recipientRole,
         recipientIds,
-        currentAssignedRole: input.recipientRole,
+        currentAssignedRole: recipientRole,
         currentAssignedTo: recipientIds,
         status: TICKET_STATUSES.FORWARDED,
       },
@@ -1219,7 +1413,7 @@ export const forwardTicket = async (
         history: buildHistoryEvent(
           "FORWARDED",
           actor,
-          input.recipientRole,
+          recipientRole,
           recipientIds,
           input.message,
         ),
@@ -1440,9 +1634,17 @@ export const getTicketHistory = async (
     ticketId,
     canManageTickets,
   );
+  const ticketData = ticket.toObject();
   const tenant = await TenantModel.findOne({ tenantCode: ticket.tenantId })
     .select("tenantName plan")
     .lean();
+  const accountNames = await getTicketAccountNames(ticket.tenantId, [
+    ticketData.acknowledgedBy,
+    ticketData.resolvedBy,
+    ...(ticketData.history ?? []).map(
+      (event: ITicket["history"][number]) => event.fromUserId,
+    ),
+  ].filter((id): id is string => Boolean(id)));
 
   console.log("[tickets:history] Ticket found", {
     ticketNumber: ticket.ticketNumber,
@@ -1450,14 +1652,23 @@ export const getTicketHistory = async (
   });
 
   return {
-    ...ticket.toObject(),
+    ...ticketData,
     ticketId: String(ticket._id),
     tenantName: tenant?.tenantName ?? null,
     plan: tenant?.plan ?? null,
-    history: (ticket.history || []).slice().sort(
-      (first, second) =>
-        new Date(first.createdAt).getTime() -
-        new Date(second.createdAt).getTime(),
-    ),
+    history: (ticketData.history || [])
+      .slice()
+      .sort(
+        (
+          first: ITicket["history"][number],
+          second: ITicket["history"][number],
+        ) =>
+          new Date(first.createdAt).getTime() -
+          new Date(second.createdAt).getTime(),
+      )
+      .map((event: ITicket["history"][number]) => ({
+        ...event,
+        fromUserName: accountNames.get(event.fromUserId) ?? null,
+      })),
   };
 };

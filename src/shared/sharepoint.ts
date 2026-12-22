@@ -12,12 +12,6 @@ dotenv.config();
   let clientSecret = process.env.CLIENT_SECRET;
 
 export async function getSharePointAccessToken(): Promise<string> {
-
-
-  console.log("TENANT_ID:", tenantId);
-  console.log("CLIENT_ID:", clientId);
-  console.log("CLIENT_SECRET:", clientSecret);
-
   const tokenUrl = `https://login.microsoftonline.com/${tenantId}/oauth2/v2.0/token`;
 
   const data = qs.stringify({
@@ -27,18 +21,10 @@ export async function getSharePointAccessToken(): Promise<string> {
     scope: "https://graph.microsoft.com/.default",
   });
 
-  try {
-    const response = await axios.post(tokenUrl, data, {
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    });
-
-    console.log("Access Token:", response.data.access_token);
-    return response.data.access_token;
-
-  } catch (err: any) {
-    console.log("TOKEN ERROR:", err.response?.data);  // <-- shows real Azure reason
-    throw err;
-  }
+  const response = await axios.post(tokenUrl, data, {
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+  });
+  return response.data.access_token;
 }
 
 
@@ -79,8 +65,9 @@ export async function uploadFileToSharePoint(
   const siteId = await getSharePointSiteId(token);
   const driveId = await getSharePointDriveId(token, siteId);
 
- // const uploadUrl = `https://graph.microsoft.com/v1.0/sites/${siteId}/drives/${driveId}/root:/${fileName}:/content`;
-  const uploadUrl = `https://graph.microsoft.com/v1.0/sites/${siteId}/drive/root:/WebApplication/PDF/${fileName}:/content`;
+  const uploadUrl =
+    `https://graph.microsoft.com/v1.0/sites/${siteId}/drives/${driveId}` +
+    `/root:/WebApplication/PDF/${encodeURIComponent(fileName)}:/content`;
 
   const response = await axios.put(uploadUrl, fileBuffer, {
     headers: {

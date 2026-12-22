@@ -9,17 +9,44 @@ const register = async (server: Server): Promise<void> => {
   const routes: ServerRoute[] = [
     {
       method: "POST",
+      path: "/interview-schedule",
+      options: {
+        handler: handler.createInterviewSchedule,
+        description: "Schedule an interview for a recruitment applicant",
+        tags: ["api", "recruitment", "interview"],
+        // auth: {
+        //   strategies: ["jwt"],
+        // },
+      },
+    },
+    {
+      method: "PUT",
+      path: "/interview-schedule/{recruitmentId}",
+      options: {
+        handler: handler.rescheduleInterview,
+        description: "Reschedule an interview for a recruitment applicant",
+        tags: ["api", "recruitment", "interview"],
+        auth: {
+          strategies: ["jwt"],
+        },
+      },
+    },
+    {
+      method: "POST",
       path: "/recruit",
       options: {
         handler: handler.createRecruitement,
         description: recruitmentMessages.CREATE,
         tags: ["api", "recruitment"],
+        auth: {
+          strategies: ["jwt"],
+        },
         payload: {
           output: "stream",
           parse: true,
           maxBytes: 50 * 1024 * 1024,
-          multipart: true,
-          allow: "multipart/form-data",
+          multipart: { output: "stream" },
+          allow: ["multipart/form-data", "application/json"],
         },
       },
     },
@@ -57,9 +84,10 @@ const register = async (server: Server): Promise<void> => {
             description: recruitmentMessages.LIST,
             tags: ["api", "recruitment"],
             auth: {
+              mode: "required",
               strategies: ["jwt"],
-            }, 
-           },
+            },
+          },
         },
         {
           method: "PUT",
@@ -68,15 +96,16 @@ const register = async (server: Server): Promise<void> => {
             handler: handler.updateAdminApplicantRecordById,
             description: recruitmentMessages.LIST,
             tags: ["api", "recruitment"],
+            auth: {
+              mode: "required",
+              strategies: ["jwt"],
+            },
             // payload: {
             //   output: "stream",
             //   parse: true,
             //   maxBytes: 50 * 1024 * 1024,
             //   multipart: true,
             //  // allow: "multipart/form-data",
-            // },
-            // auth: {
-            //   strategies: ["jwt"],
             // },
           },
         },

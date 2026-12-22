@@ -2,10 +2,12 @@
 import { ResponseToolkit, Request } from "@hapi/hapi";
 import { z } from "zod";
 import { getAcademicAvaialableTimeList, teacherAvailableTimeList, updateUserPassword } from "../../operations/auth";
+import { reserveTeacherSlot } from "../../redis/handler/teacherSlotHander";
 import {
   decryptPassword,
   generateAuthToken,
   hashPassword,
+  isEncryptedPassword,
   verifyPassword,
 } from "../../shared/common";
 import { isNil, omit } from "lodash";
@@ -31,9 +33,9 @@ import { Status, SubscriptionTrialStatus } from "../../shared/enum";
 
 // Input validation for user signin
 const signInInputValidation = z.object({
-  payload: zodAuthenticationSchema.pick({
-    username: true,
-    password: true,
+  payload: z.object({
+    username: z.string().min(3),
+    password: z.string().min(1),
   }),
 });
 
@@ -43,6 +45,28 @@ const changePasswordInputValidation = z.object({
     password: true,
   }),
 });
+
+const bookTeacherSlotInputValidation = z
+  .object({
+    date: z
+      .string()
+      .regex(/^\d{4}-\d{2}-\d{2}$/)
+      .refine((value) => {
+        const parsedDate = new Date(`${value}T00:00:00.000Z`);
+        return (
+          !Number.isNaN(parsedDate.getTime()) &&
+          parsedDate.toISOString().slice(0, 10) === value
+        );
+      }),
+    teacherId: z.string().trim().min(1),
+    from: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+    to: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+  })
+  .strict()
+  .refine((slot) => slot.from < slot.to, {
+    message: "Slot end time must be after its start time",
+    path: ["to"],
+  });
 const checkEmailInputValidation = z.object({
   payload: z.object({
     email: z.string().email(),
@@ -50,9 +74,17 @@ const checkEmailInputValidation = z.object({
 });
 export default {
  async signIn(req: Request, h: ResponseToolkit) {
-  const { payload } = signInInputValidation.parse({
+  const parsedInput = signInInputValidation.safeParse({
     payload: req.payload,
   });
+  if (!parsedInput.success) {
+    return h.response({
+      success: false,
+      message: "Invalid sign-in payload",
+      errors: parsedInput.error.issues,
+    }).code(400);
+  }
+  const { payload } = parsedInput.data;
 
   const { username, password } = payload;
   console.info("[auth:signIn] Sign-in request received", { username });
@@ -103,10 +135,12 @@ export default {
   }
 
   // 4. Verify password
-  const decryptedPassword = decryptPassword(password);
+  const passwordToVerify = isEncryptedPassword(password)
+    ? decryptPassword(password)
+    : password;
 
   const isPasswordValid = await verifyPassword(
-    decryptedPassword,
+    passwordToVerify,
     user.password
   );
 
@@ -410,6 +444,7 @@ export default {
         id:users._id,
         username:activeRecord.userName,
          role:user.role[0],
+         userId:user.userId,
       accessToken,
       organizationName: tenantData.organizationName ?? null,
       tenantJobCode: tenantData.tenantJobCode ?? null
@@ -425,5 +460,57 @@ export default {
    async getTeacherAvaialableTime(req: Request, h: ResponseToolkit){
   return teacherAvailableTimeList(req.query.scheduleDate, req.query.position);
 
+   },
+
+   async bookTeacherAvailableTime(req: Request, h: ResponseToolkit) {
+    const parsedPayload = bookTeacherSlotInputValidation.safeParse(req.payload);
+    if (!parsedPayload.success) {
+      return h
+        .response({
+          message: "Invalid teacher slot details",
+          errors: parsedPayload.error.issues,
+        })
+        .code(400);
+    }
+
+    const rawCredentials = req.auth.credentials;
+    const outerCredentials =
+      rawCredentials && typeof rawCredentials === "object"
+        ? (rawCredentials as Record<string, unknown>)
+        : {};
+    const credentials =
+      outerCredentials.credentials &&
+      typeof outerCredentials.credentials === "object"
+        ? (outerCredentials.credentials as Record<string, unknown>)
+        : outerCredentials;
+    const tenantId =
+      typeof credentials.tenantId === "string"
+        ? credentials.tenantId.trim()
+        : "";
+
+    if (!tenantId) {
+      return h
+        .response({ message: "Authenticated tenant is missing" })
+        .code(401);
+    }
+
+    const { date, teacherId, from, to } = parsedPayload.data;
+    const reserved = await reserveTeacherSlot(
+      tenantId,
+      date,
+      teacherId,
+      from,
+      to
+    );
+
+    if (!reserved) {
+      return h
+        .response({ message: "This slot is already selected or unavailable" })
+        .code(409);
+    }
+
+    return h
+      .response({ message: "Teacher slot selected", data: { date, teacherId, from, to } })
+      .code(200);
  }
 };

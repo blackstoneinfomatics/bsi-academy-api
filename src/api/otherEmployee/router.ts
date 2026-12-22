@@ -15,15 +15,16 @@ const register = async (server: Server): Promise<void> => {
         description: otherEmployeesMessages.CREATE,
         tags: ["api", "recruitment"],
         payload: {
-          output: "stream",
+          output: "data",
           parse: true,
           maxBytes: 50 * 1024 * 1024,
-          multipart: true,
-          allow: "multipart/form-data",
+          multipart: { output: "stream" },
+          allow: ["multipart/form-data", "application/json"],
         },
         auth: {
           strategies: ["jwt"],
-        }, },
+        },
+      },
       
     },
      
@@ -35,10 +36,30 @@ const register = async (server: Server): Promise<void> => {
         handler: handler.updateOtherEmployee,
         description: otherEmployeesMessages.CREATE,
         tags: ["api", "recruitment"],
+        payload: {
+          output: "data",
+          parse: true,
+          maxBytes: 50 * 1024 * 1024,
+          multipart: { output: "stream" },
+          allow: ["multipart/form-data", "application/json"],
+        },
         auth: {
           strategies: ["jwt"],
         }, },
       
+    },
+
+    {
+      method: "DELETE",
+      path: "/otheremployee/{id}/documents/{documentField}",
+      options: {
+        handler: handler.deleteOtherEmployeeDocument,
+        description: "Delete an OtherEmployee document",
+        tags: ["api", "recruitment"],
+        auth: {
+          strategies: ["jwt"],
+        },
+      },
     },
 
 

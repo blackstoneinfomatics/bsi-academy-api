@@ -39,6 +39,7 @@ export async function cleanupOldDates(daysBack = 7) {
 }
 
 interface UserSchedule {
+  tenantId: string;
   teacherId: string;
   name: string;
   position: string;
@@ -65,6 +66,7 @@ export async function addAditionalSlots() {
       console.log("newEndDate>>>", newEndDate);
 
         const teacherDetails: UserSchedule = {
+        tenantId: teacher.tenantId,
         teacherId: teacher.teacherId,
         name: teacher.name,
         position: teacher.position,
@@ -76,10 +78,14 @@ export async function addAditionalSlots() {
       console.log("teacherDetails>>>", teacherDetails);
 
     // Now call your slot generator with the mapped data
-    generateSlotsFromUserSchedule(teacherDetails);
+    await generateSlotsFromUserSchedule(teacherDetails);
 
    await ShiftSchedule.findOneAndUpdate(
-  { teacherId: teacherDetails.teacherId }, // filter
+  {
+    tenantId: teacherDetails.tenantId,
+    teacherId: teacherDetails.teacherId,
+    role: "TEACHER",
+  },
   { $set: { enddate: newEndDate } },       // update
   { new: true }                            // return updated doc
 ).exec();

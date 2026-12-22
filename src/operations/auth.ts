@@ -103,21 +103,64 @@ export const teacherAvailableTimeList = async (
     isStatus: true
   }).exec();
 
+  const dateStart = new Date(`${scheduleDate}T00:00:00.000Z`);
+  const dateEnd = new Date(dateStart);
+  dateEnd.setUTCDate(dateEnd.getUTCDate() + 1);
+
+  const candidateTeacherIds = [
+    ...new Set(getAvailableTimeSlots.map((slot) => slot.teacherId)),
+  ];
+  const candidateTenantIds = [
+    ...new Set(getAvailableTimeSlots.map((slot) => slot.tenantId)),
+  ];
+  const teachers = await UserModel.find({
+    userId: { $in: candidateTeacherIds },
+    tenantId: { $in: candidateTenantIds },
+    position,
+  })
+    .select("userId tenantId")
+    .lean();
+  const eligibleTeacherKeys = new Set(
+    teachers.map((teacher) => `${teacher.tenantId}:${teacher.userId}`)
+  );
+
+  const scheduledMeetings = await MeetingSchedule.find({
+    tenantId: { $in: candidateTenantIds },
+    "teacher.teacherId": { $in: teachers.map((teacher) => teacher.userId) },
+    scheduledStartDate: { $gte: dateStart, $lt: dateEnd },
+    status: appStatus.ACTIVE,
+    meetingStatus: {
+      $nin: ["Completed", "Cancelled", "Canceled", "CANCELLED", "CANCELED"],
+    },
+  })
+    .select("teacher.teacherId scheduledFrom scheduledTo")
+    .lean();
+
   const teacherAvailableTime: any[] = [];
 
   for (const availableTime of getAvailableTimeSlots) {
-    const user = await UserModel.findOne({
-      userId: availableTime.teacherId,
-      position: position
-    }).exec();
+    const teacherKey = `${availableTime.tenantId}:${availableTime.teacherId}`;
+    if (!eligibleTeacherKeys.has(teacherKey)) {
+      continue;
+    }
 
-    if (user) {
+    const hasScheduledMeeting = scheduledMeetings.some(
+      (meeting) =>
+        meeting.tenantId === availableTime.tenantId &&
+        meeting.teacher?.teacherId === availableTime.teacherId &&
+        typeof meeting.scheduledFrom === "string" &&
+        typeof meeting.scheduledTo === "string" &&
+        availableTime.from < meeting.scheduledTo &&
+        availableTime.to > meeting.scheduledFrom
+    );
+
+    if (!hasScheduledMeeting) {
       teacherAvailableTime.push({
         fromTime: availableTime.from,
         toTime: availableTime.to,
         name: availableTime.name,
-        teacherId: user.userId,
-        isStatus: true
+        teacherId: availableTime.teacherId,
+        isStatus: availableTime.isStatus
       });
     }
   }

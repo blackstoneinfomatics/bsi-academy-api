@@ -35,6 +35,7 @@ export default {
   
       const payload: IAdminMeetingCreate = {
         meetingName: rawPayload.meetingName,
+        tenantId: rawPayload.tenantId,
         selectedDate,
         startTime: rawPayload.startTime,
         endTime: rawPayload.endTime,
@@ -46,6 +47,9 @@ export default {
         updatedDate: rawPayload.updatedDate ? new Date(rawPayload.updatedDate) : new Date(),
         updatedBy: rawPayload.updatedBy ?? "",
         teacher: Array.isArray(rawPayload.teacher) ? rawPayload.teacher : [],
+        participants: Array.isArray(rawPayload.participants)
+          ? rawPayload.participants
+          : [],
       };
   
       console.log("Normalized selectedDate in handler:", selectedDate);

@@ -42,6 +42,22 @@ const addadminMeetingSchema = new Schema<IAdminMeeting>(
       ],
       required: false,
     },
+    participants: {
+      type: [
+        {
+          participantId: { type: String, required: true },
+          participantName: { type: String, required: true },
+          participantEmail: { type: String, required: false },
+          role: {
+            type: String,
+            enum: ["teacher", "student", "admin", "supervisor", "academiccoach"],
+            required: true,
+          },
+          attendee: { type: String, required: false },
+        },
+      ],
+      required: false,
+    },
     description: {
       type: String,
       required: true,
@@ -111,6 +127,17 @@ export const zodAdminAddMeetingSchema = z.object({
         teacherId: z.string(),
         teacherName: z.string(),
         teacherEmail: z.string().email(),
+      })
+    )
+    .optional(),
+  participants: z
+    .array(
+      z.object({
+        participantId: z.string(),
+        participantName: z.string(),
+        participantEmail: z.string().email().optional(),
+        role: z.enum(["teacher", "student", "admin", "supervisor", "academiccoach"]),
+        attendee: z.string().optional(),
       })
     )
     .optional(),

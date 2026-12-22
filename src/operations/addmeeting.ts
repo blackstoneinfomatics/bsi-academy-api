@@ -1,11 +1,14 @@
-import { IMeeting, IMeetingCreate, ITeacher } from "../../types/models.types";
+import {
+  IMeeting,
+  IMeetingCreate,
+  IOrganizer,
+  IParticipant,
+  ITeacher,
+} from "../../types/models.types";
 
 import Meeting from "../models/addmeeting";
-import User from "../models/users";
-import cron from "node-cron";
 import { GetAllRecordsParams } from "../shared/enum";
-import mongoose, { Types } from "mongoose";
-import { v4 as uuidv4 } from "uuid";
+import { Types } from "mongoose";
 import adminmeeting from "../models/adminmeeting";
 
 const addmeeting = Meeting;
@@ -44,7 +47,7 @@ export const getAllMeetingRecords = async (
   params: GetAllRecordsParams
 ): Promise<{
   totalCount: number;
-  meetings: IMeeting[];
+  meetings: any[];
   groupedAutoMeetings: {
     meetingId: string;
     meetingName: string;
@@ -52,46 +55,125 @@ export const getAllMeetingRecords = async (
   }[];
 }> => {
   try {
-    const { offset, limit, supervisorId } = params;
+    const { offset, limit, supervisorId, tenantId } = params;
 
     console.log("✅ supervisorId received:", supervisorId);
 
     // Fetch auto-scheduled meetings
     const adminMeetings = await adminmeeting
       .find({
-        "teacher.teacherId": supervisorId,
+        tenantId,
+        $or: [
+          { "teacher.teacherId": supervisorId },
+          { "participants.participantId": supervisorId },
+        ],
       })
       .lean();
     console.log("✅ adminMeetings found:", adminMeetings.length);
 
     // Fetch manually added meetings
     const addMeetings = await Meeting.find({
-      "organizer.organizerId": supervisorId,
+      tenantId,
+      $or: [
+        { "organizer.organizerId": supervisorId },
+        { "participants.participantId": supervisorId },
+      ],
     }).lean();
 
     console.log("✅ addMeetings found:", addMeetings.length);
 
-    // Combine and paginate
-    const combinedMeetings = [...adminMeetings, ...addMeetings].sort(
+    // Combine and group every meeting by meetingId so the table shows one
+    // meeting row with all of its attendees.
+    const combinedMeetings: any[] = [...adminMeetings, ...addMeetings].sort(
       (a, b) =>
         new Date(b.createdDate).getTime() - new Date(a.createdDate).getTime()
     );
 
-    const start = offset ? parseInt(offset) : 0;
-    const end = limit ? start + parseInt(limit) : combinedMeetings.length;
-    const paginated = combinedMeetings.slice(start, end);
+    const groupedMap = new Map<string, any>();
+    for (const meeting of combinedMeetings) {
+      if (!meeting.meetingId) continue;
 
-    console.log("✅ total combinedMeetings:", combinedMeetings.length);
+      if (!groupedMap.has(meeting.meetingId)) {
+        groupedMap.set(meeting.meetingId, {
+          ...meeting,
+          participants: [],
+          attendees: [],
+          records: [],
+        });
+      }
+
+      const groupedMeeting = groupedMap.get(meeting.meetingId);
+      groupedMeeting.records.push(meeting);
+
+      if (Array.isArray(meeting.participants)) {
+        for (const participant of meeting.participants) {
+          if (
+            participant?.participantId &&
+            !groupedMeeting.participants.some(
+              (item: any) => item.participantId === participant.participantId
+            )
+          ) {
+            groupedMeeting.participants.push(participant);
+            groupedMeeting.attendees.push(participant);
+          }
+        }
+      }
+
+      if (Array.isArray(meeting.teacher)) {
+        for (const teacher of meeting.teacher) {
+          if (
+            teacher?.teacherId &&
+            !groupedMeeting.participants.some(
+              (item: any) => item.participantId === teacher.teacherId
+            )
+          ) {
+            const participant = {
+              participantId: teacher.teacherId,
+              participantName: teacher.teacherName,
+              participantEmail: teacher.teacherEmail,
+              role: "teacher",
+              attendee: teacher.attendee,
+            };
+            groupedMeeting.participants.push(participant);
+            groupedMeeting.attendees.push(participant);
+          }
+        }
+      } else if (meeting.teacher?.teacherId) {
+        const teacher = meeting.teacher;
+        if (
+          !groupedMeeting.participants.some(
+            (item: any) => item.participantId === teacher.teacherId
+          )
+        ) {
+          const participant = {
+            participantId: teacher.teacherId,
+            participantName: teacher.teacherName,
+            participantEmail: teacher.teacherEmail,
+            role: "teacher",
+          };
+          groupedMeeting.participants.push(participant);
+          groupedMeeting.attendees.push(participant);
+        }
+      }
+    }
+
+    const groupedMeetings = Array.from(groupedMap.values());
+    const start = offset ? parseInt(offset) : 0;
+    const end = limit ? start + parseInt(limit) : groupedMeetings.length;
+    const paginated = groupedMeetings.slice(start, end);
+
+    console.log("✅ total combined grouped meetings:", groupedMeetings.length);
     console.log("✅ paginated meetings returned:", paginated.length);
 
     // Group ONLY auto-scheduled meetings by meetingId
     // ✅ Group ONLY auto-scheduled meetings from the addMeeting (Meeting) collection
-    const groupedMap = new Map<
+    const groupedAutoMap = new Map<
       string,
       { meetingId: string; meetingName: string; participants: any[] }
     >();
 
      const autoMeetings = await Meeting.find({
+      tenantId,
       status: "Active",
     }).lean();
 
@@ -102,28 +184,28 @@ export const getAllMeetingRecords = async (
       const id = meeting.meetingId;
       const name = meeting.meetingName;
 
-      if (!groupedMap.has(id)) {
-        groupedMap.set(id, {
+      if (!groupedAutoMap.has(id)) {
+        groupedAutoMap.set(id, {
           meetingId: id,
           meetingName: name,
           participants: [],
         });
       }
-console.log("✅ Processing meeting for grouping:", groupedMap);
+console.log("✅ Processing meeting for grouping:", groupedAutoMap);
       // Add participant (use appropriate field from your schema)
       // Assuming meeting has a participant/teacher/student field — adjust accordingly
       if (Array.isArray(meeting.teacher) && meeting.teacher.length > 0) {
-        groupedMap.get(id)!.participants.push(...meeting.teacher);
+        groupedAutoMap.get(id)!.participants.push(...meeting.teacher);
       } else if (meeting.teacher) {
-        groupedMap.get(id)!.participants.push(meeting.teacher); // fallback if `participants` field not present
+        groupedAutoMap.get(id)!.participants.push(meeting.teacher); // fallback if `participants` field not present
       }
     }
 
-    const groupedAutoMeetings = Array.from(groupedMap.values());
+    const groupedAutoMeetings = Array.from(groupedAutoMap.values());
 
     return {
-      totalCount: combinedMeetings.length,
-      meetings: paginated as IMeeting[],
+      totalCount: groupedMeetings.length,
+      meetings: paginated,
       groupedAutoMeetings,
     };
   } catch (error) {
@@ -154,8 +236,6 @@ export const createMeeting = async ( payload: IMeetingCreate): Promise<IMeeting 
     }
 
     // Generate/normalize meetingId (keep provided id if present)
-  //  const meetingId = payload.meetingId || `meet-${uuidv4()}`;
-  
   const meetingId =   generateAFTCode("AFM");
 
 
@@ -167,19 +247,20 @@ export const createMeeting = async ( payload: IMeetingCreate): Promise<IMeeting 
       };
     }
 
-    // If multiple participants are provided, create one record per participant
+    // Store all participants on a single meeting document.
     const participants = Array.isArray(payload.participants)
       ? payload.participants
       : [];
     if (participants.length > 0) {
-      const docs = participants.map((participant) => ({
+      const newMeeting = new Meeting({
+        tenantId: payload.tenantId,
         meetingName: payload.meetingName,
         meetingId,
         organizer: payload.organizer,
         selectedDate: meetingDate,
         startTime: payload.startTime,
         endTime: payload.endTime,
-        participants: [participant],
+        participants,
         description: payload.description,
         meetingStatus: payload.meetingStatus,
         status: payload.status,
@@ -188,10 +269,10 @@ export const createMeeting = async ( payload: IMeetingCreate): Promise<IMeeting 
         updatedDate: payload.updatedDate,
         meetingminutes: payload.meetingminutes,
         duration: payload.duration,
-      }));
+      });
 
-      const saved = await Meeting.insertMany(docs);
-      return saved as unknown as IMeeting[];
+      const saved = await newMeeting.save();
+      return saved;
     }
 
     // Otherwise, create a single meeting document
@@ -208,121 +289,6 @@ export const createMeeting = async ( payload: IMeetingCreate): Promise<IMeeting 
     return { error };
   }
 };
-
-// Auto Schedule Weekly Meeting - for ALL teachers (new, old, logged-in or not)
-const autoScheduleMeeting = async () => {
-  try {
-    const now = new Date();
-    const year = now.getFullYear();
-    const month = now.getMonth(); // 0-based index
-
-    const isFebruary = month === 1;
-    const daysInMonth = new Date(year, month + 1, 0).getDate();
-
-    // Define base dates based on month
-    let baseDays = isFebruary ? [14, 28] : [15, 30];
-
-    // Ensure the dates exist in the month (e.g., for Feb with 29 days)
-    baseDays = baseDays.map((day) => Math.min(day, daysInMonth));
-
-    // Convert base days to Date objects, adjust if Sunday
-    const meetingDates = baseDays.map((day) => {
-      const date = new Date(year, month, day, 10, 0, 0); // 10:00 AM
-      const isSunday = date.getDay() === 0; // 0 = Sunday
-      if (isSunday) {
-        date.setDate(date.getDate() + 1); // move to Monday
-      }
-      return date;
-    });
-
-    const startTime = "10:00";
-    const endTime = "10:30";
-
-    const supervisor = (await User.findOne({ role: "SUPERVISOR" })) as any;
-    if (!supervisor) {
-      console.log("❌ No supervisor found. Cannot schedule a meeting.");
-      return;
-    }
-
-    const supervisorId = String(supervisor._id);
-
-    const teachers = (await User.find({
-      role: { $in: ["TEACHER"] },
-      status: "Active",
-    })) as any[];
-    if (teachers.length === 0) {
-      console.log("❌ No active teachers found.");
-      return;
-    }
-
-    for (const date of meetingDates) {
-      // ✅ Generate a unique meetingId per date
-      const formattedDate = date.toISOString().split("T")[0]; // e.g., "2025-07-29"
-      const baseMeetingId = generateAFTCode("AFM");
-
-      for (const teacher of teachers) {
-        const teacherId = String(teacher._id);
-        const existingMeeting = await Meeting.findOne({
-          selectedDate: date,
-          "supervisor.supervisorId": supervisorId,
-          "teacher.teacherId": teacherId,
-        });
-
-        if (existingMeeting) {
-          console.log(
-            `⚠️ Meeting already scheduled for ${
-              teacher.userName
-            } on ${date.toDateString()}`
-          );
-          continue;
-        }
-
-        const newMeeting = new Meeting({
-          meetingId: baseMeetingId, // 🔁 Use the same meetingId for all teachers on the same date
-          meetingName: `Auto-Scheduled Meeting on ${date.toDateString()}`,
-          description: "This is an automatically scheduled meeting.",
-          createdDate: new Date(),
-          selectedDate: date,
-          startTime: startTime,
-          endTime: endTime,
-          createdBy: supervisor.userName,
-          teacher: [
-            {
-              teacherId: teacher._id.toString(),
-              teacherName: teacher.userName,
-              teacherEmail: teacher.email,
-            },
-          ],
-          supervisor: {
-            supervisorId: supervisor._id.toString(),
-            supervisorName: supervisor.userName,
-            supervisorEmail: supervisor.email,
-            supervisorRole: Array.isArray(supervisor.role)
-              ? supervisor.role[0]
-              : supervisor.role,
-          },
-          meetingStatus: "Scheduled",
-          status: "Active",
-        });
-
-        await newMeeting.save();
-        console.log(
-          `✅ Scheduled meeting for ${
-            teacher.userName
-          } on ${date.toDateString()}`
-        );
-      }
-    }
-  } catch (error) {
-    console.error("❌ Error auto-scheduling meetings:", error);
-  }
-};
-
-// CRON Job to run auto-scheduling at 23:55 every day
-cron.schedule("55 23 * * *", async () => {
-  console.log("⏰ Running the auto-scheduling job every 23:55...");
-  await autoScheduleMeeting();
-});
 
 //Get by ID
 
@@ -351,9 +317,27 @@ export const updateMeetingById = async (
   id: string,
   payload: Partial<IMeeting>
 ) => {
-  return addmeeting
-    .findByIdAndUpdate(id, { $set: payload }, { new: true })
-    .lean();
+  const isDocumentId =
+    Types.ObjectId.isValid(id) &&
+    String(new Types.ObjectId(id)) === id.toLowerCase();
+  if (isDocumentId) {
+    const meeting = await addmeeting
+      .findByIdAndUpdate(id, { $set: payload }, { new: true })
+      .lean();
+    if (meeting) {
+      return meeting;
+    }
+  }
+
+  const updateResult = await addmeeting.updateMany(
+    { meetingId: id },
+    { $set: payload }
+  );
+  if (updateResult.matchedCount === 0) {
+    return null;
+  }
+
+  return addmeeting.findOne({ meetingId: id }).lean();
 };
 
 
@@ -362,34 +346,39 @@ export const updateMeetingById = async (
 // Backend Controller
 export const updateMeetingMinutesAndAttendees = async (
   meetingId: string,
-  meetingminutes: string,
-  meetingStatus: string,
-  duration: string,
-  teacher: ITeacher[],
-  updatedBy?: string
-): Promise<Partial<IMeetingMinutesUpdate> | null> => {
+  meetingminutes?: string,
+  meetingStatus?: string,
+  duration?: string,
+  teacher?: ITeacher[],
+  updatedBy?: string,
+  organizer?: IOrganizer,
+  participants?: IParticipant[]
+): Promise<Partial<IMeeting> | null> => {
   console.log("🔍 Backend received:", { meetingId, teacher, duration, meetingminutes });
   
   try {
+    const updateData: Partial<IMeeting> = {
+      updatedDate: new Date(),
+    };
+    if (meetingminutes !== undefined) updateData.meetingminutes = meetingminutes;
+    if (meetingStatus !== undefined) updateData.meetingStatus = meetingStatus;
+    if (duration !== undefined) updateData.duration = duration;
+    if (teacher !== undefined) updateData.teacher = teacher;
+    if (updatedBy !== undefined) updateData.updatedBy = updatedBy;
+    if (organizer !== undefined) updateData.organizer = organizer;
+    if (participants !== undefined) updateData.participants = participants;
+
     const updated = await addmeeting
       .findOneAndUpdate(
         { meetingId },
-
-        {
-          $set: {
-            duration,
-            meetingminutes,
-            meetingStatus,
-            teacher: Array.isArray(teacher) ? teacher : [],
-            updatedBy,
-            updatedDate: new Date(),
-          },
-        },
+        { $set: updateData },
         {
           new: true,
           projection: {
             meetingminutes: 1,
             teacher: 1,
+            organizer: 1,
+            participants: 1,
             duration: 1,
             meetingStatus: 1,
             _id: 0,
@@ -399,7 +388,7 @@ export const updateMeetingMinutesAndAttendees = async (
       .lean();
 
     console.log("✅ Updated document:", updated);
-    return updated as unknown as Partial<IMeetingMinutesUpdate> | null;
+    return updated as Partial<IMeeting> | null;
   } catch (error) {
     console.error("❌ Update error:", error);
     throw error;

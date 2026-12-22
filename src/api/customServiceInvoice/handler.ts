@@ -5,6 +5,29 @@ import { CustomServiceInvoiceValidation } from "../../models/finance_invoice";
 
 import { customServiceInvoiceMessages } from "../../config/messages";
 import { createCustomServiceInvoice, getCustomServiceInvoiceById, getCustomServiceInvoiceRecord, getCustomServiceInvoiceRecordCards } from "../../operations/createinvoice";
+import {
+  separateAttachmentInputs,
+  uploadAttachmentsToSharePoint,
+} from "../../shared/sharepointAttachments";
+
+const parseJsonField = (value: unknown) => {
+  if (typeof value !== "string") {
+    return value;
+  }
+
+  try {
+    return JSON.parse(value);
+  } catch {
+    return value;
+  }
+};
+
+const formNumber = (value: unknown) => {
+  if (value === undefined || value === null || value === "") {
+    return undefined;
+  }
+  return typeof value === "number" ? value : Number(value);
+};
 
 
 const objectId = z.string().regex(/^[a-f\d]{24}$/i, "Invalid ObjectId");
@@ -32,8 +55,25 @@ export const sendCustomServiceInvoiceValidation = z.object({
 export default {
   createCustomServiceInvoice: async (request: Request, h: ResponseToolkit) => {
     try {
+      const rawPayload = (request.payload || {}) as Record<string, unknown>;
+      const attachmentInputs = separateAttachmentInputs(rawPayload.attachments);
+
+      if (attachmentInputs.invalid) {
+        return h
+          .response({
+            success: false,
+            message: "Attachments must be files or HTTPS URLs",
+          })
+          .code(400);
+      }
+
       const parsed = createCustomServiceInvoiceApiValidation.safeParse({
-        payload: request.payload,
+        payload: {
+          ...rawPayload,
+          items: parseJsonField(rawPayload.items),
+          paymentTerms: formNumber(rawPayload.paymentTerms),
+          attachments: attachmentInputs.urls,
+        },
       });
 
       if (!parsed.success) {
@@ -45,7 +85,14 @@ export default {
           .code(400);
       }
 
-      const result = await createCustomServiceInvoice(parsed.data.payload);
+      const uploadedAttachmentUrls = await uploadAttachmentsToSharePoint(
+        attachmentInputs.files,
+        "[customServiceInvoice.create]",
+      );
+      const result = await createCustomServiceInvoice({
+        ...parsed.data.payload,
+        attachments: [...attachmentInputs.urls, ...uploadedAttachmentUrls],
+      });
 
       return h
         .response({

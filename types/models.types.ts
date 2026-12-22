@@ -29,7 +29,15 @@ import CustomEnumerator, {
   PurchaseRequestStatus,
   BackupFormat,
   BackupStatus,
+  RecruitmentEmployment,
+  RecruitmentExperience,
+  RecruitmentPositions,
+  RecruitmentTeaching,
+  RecruitmentDays,
+  RecruitmentInterviewMode,
+  RecruitmentInterviewPlatform,
 } from "../src/shared/enum";
+
 
 enum Status {
   ACTIVE = "Active",
@@ -201,6 +209,7 @@ export interface IUsershiftschedule extends Document {
 }
 
 export interface IUsershiftscheduleCreate {
+  tenantId: string;
   academicCoachId: string;
   teacherId: string;
   supervisorId: string;
@@ -227,7 +236,7 @@ export interface IMeetingSchedule extends Document {
     name: string;
     email: string;
   };
-  teacher: {
+  teacher?: {
     teacherId: string;
     name: string;
     email: string;
@@ -1390,6 +1399,7 @@ export interface ISuperviosrFeedback extends Document {
 }
 
 export interface IRecruitment extends Document {
+  applicationStatus: string;
   tenantId: string;
   candidateId: string;
   candidateFirstName: string;
@@ -1401,43 +1411,69 @@ export interface IRecruitment extends Document {
     supervisorRole: string;
   };
   gender?: string;
+  dateOfBirth?: Date;
+  address?: string;
+  highestQualification?: string;
+  specialization?: string;
+  university?: string;
+  completionYear?: number;
+  experienceType?: RecruitmentExperience;
+  teachingExperience?: number;
+  previousInstitutionName?: string;
+  previousDesignation?: string;
+  technicalSkills?: string[];
+  teachingSkills?: string[];
+  languages?: string[];
+  teachingMode?: RecruitmentTeaching[];
+  employmentType?: RecruitmentEmployment;
+  availableWorkingDays?: RecruitmentDays[];
+  currentSalary?: number;
+  joiningAvailability?: string;
   applicationDate: Date;
   candidateEmail: string;
   candidatePhoneNumber: number;
-  candidateCountry: string;
-  candidateCity: string;
-  positionApplied: string;
-  currency: string;
+  candidateCountry?: string;
+  candidateCity?: string;
+  positionApplied?: string;
+  position?: RecruitmentPositions;
+  currency?: string;
   expectedSalary: number;
-  preferedWorkingHours: string;
+  salaryType?: string;
+  InterviewRemarks?: string;
+  preferedWorkingHours?: string;
   uploadResume?: Buffer;
-  comments: string;
-  applicationStatus?: string;
-  level?: string;
-  quranReading?: string;
-  tajweed?: string;
-  arabicWriting?: string;
-  arabicSpeaking?: string;
-  englishSpeaking?: string;
-  preferedWorkingDays?: string;
-  overallRating?: number;
-  professionalExperience: {
-    jobRole?: string;
-    organizationName?: string;
-    jobLocation?: string;
-    fromDate?: Date;
-    toDate?: Date;
-    jobDescription?: string;
-  }[];
-  skills?: string;
+  
+
   status: string;
   createdDate: Date;
   createdBy: string;
+  createdByRole?: string[];
   updatedDate?: Date;
   updatedBy?: string;
+  updatedByRole?: string[];
+  shortlistedBy?: string;
+  shortlistedByRole?: string[];
+  shortlistedAt?: Date;
+  rejectedBy?: string;
+  rejectedByRole?: string[];
+  rejectedAt?: Date;
+  approvedBy?: string;
+  approvedByRole?: string[];
+  approvedAt?: Date;
+  changeHistory: IRecruitmentFieldChange[];
+}
+
+export interface IRecruitmentFieldChange {
+  field: string;
+  oldValue?: unknown;
+  newValue?: unknown;
+  changedBy: string;
+  changedByRole?: string[];
+  changedAt: Date;
 }
 
 export interface IRecruitmentCreate {
+  tenantId: string;
   candidateId: string;
   supervisor: {
     supervisorId?: string;
@@ -1448,18 +1484,38 @@ export interface IRecruitmentCreate {
   candidateFirstName: string;
   candidateLastName: string;
   gender?: string;
+  dateOfBirth?: Date;
+  address?: string;
+  highestQualification?: string;
+  specialization?: string;
+  university?: string;
+  completionYear?: number;
+  experienceType?: RecruitmentExperience;
+  teachingExperience?: number;
+  previousInstitutionName?: string;
+  previousDesignation?: string;
+  technicalSkills?: string[];
+  teachingSkills?: string[];
+  languages?: string[];
+  employmentType?: RecruitmentEmployment;
+  teachingMode?: RecruitmentTeaching[];
+  availableWorkingDays?: RecruitmentDays[];
+  currentSalary?: number;
+  joiningAvailability?: string;
   applicationDate: Date;
   candidateEmail: string;
   candidatePhoneNumber: number;
-  candidateCountry: string;
-  candidateCity: string;
-  positionApplied: string;
-  currency: string;
+  candidateCountry?: string;
+  candidateCity?: string;
+  positionApplied?: string;
+  position?: RecruitmentPositions;
+  currency?: string;
   expectedSalary: number;
-  preferedWorkingHours: string;
+  salaryType?: string;
+  InterviewRemarks?: string;
+  preferedWorkingHours?: string;
   uploadResume?: any;
-  comments?: string;
-  applicationStatus: string;
+  applicationStatus?: string;
   level?: string;
   quranReading?: string;
   tajweed?: string;
@@ -1468,19 +1524,39 @@ export interface IRecruitmentCreate {
   englishSpeaking?: string;
   preferedWorkingDays?: string;
   overallRating?: number;
-  professionalExperience: {
+  professionalExperience?: {
     jobRole?: string;
     organizationName?: string;
     jobLocation?: string;
     fromDate?: Date;
     toDate?: Date;
     jobDescription?: string;
-  };
+  }[];
   skills?: string;
   status?: string;
   createdDate: Date;
   createdBy: string;
+  createdByRole?: string[];
   updatedDate?: Date;
+  updatedBy?: string;
+  updatedByRole?: string[];
+}
+
+export interface IRecruitmentInterviewSchedule extends Document {
+  recruitmentId: Types.ObjectId;
+  tenantId: string;
+  candidateFirstName: string;
+  position?: RecruitmentPositions;
+  teachingExperience?: number;
+  interviewDate: Date;
+  interviewTime: string;
+  previousInterviewDate?: Date;
+  previousInterviewTime?: string;
+  rescheduleReason?: string;
+  createdBy?: string;
+  interviewMode: RecruitmentInterviewMode;
+  interviewPlatform?: RecruitmentInterviewPlatform;
+  interviewmeetinglink: string;
 }
 
 export interface ITeacher {
@@ -1506,6 +1582,8 @@ export interface IOrganizer {
   organizerName?: string;
   organizerEmail?: string;
   role?: "teacher" | "student" | "admin" | "supervisor" | "academiccoach";
+  attendanceStatus?: "present" | "absent";
+  minutesAttended?: number;
 }
 // ✅ New unified participant interface
 export interface IParticipant {
@@ -1514,9 +1592,12 @@ export interface IParticipant {
   participantEmail?: string;
   role: "teacher" | "student" | "admin" | "supervisor" | "academiccoach";
   attendee?: string;
+  attendanceStatus?: "present" | "absent";
+  minutesAttended?: number;
 }
 
 export interface IMeetingCreate {
+  tenantId: string;
   meetingName: string;
   meetingId: string;
   selectedDate: Date;
@@ -1624,6 +1705,7 @@ export interface INotification extends Document {
 
 export interface IOtherEmployee extends Document {
   tenantId: string;
+  employeeId?: string;
   firstName: string;
   lastName: string;
   email: string;
@@ -1633,18 +1715,31 @@ export interface IOtherEmployee extends Document {
   city: string;
   dateOfBirth: string;
   gender: string;
-  residentialAddress: string;
+  residentialAddress?: string;
   higherQualification: string;
-  universityName: string;
-  previousJob: string;
-  experience: string;
-  bankName: string;
-  accountNumber: number;
-  bankCode: string;
-  passportNumber: string;
+  skills?: string;
+  universityName?: string;
+  previousJob?: string;
+  experience?: string;
+  bankName?: string;
+  accountNumber?: number;
+  bankCode?: string;
+  passportNumber?: string;
   languagesKnown: string;
-  emergencyContactNumber: number;
-  relationshipWithEmployee: string;
+  emergencyContactNumber?: number;
+  emergencyContact?: string;
+  idType?: string;
+  idProof?: string;
+  educationalCertificate?: string;
+  experienceCertificate?: string;
+  governmentIdProof?: string;
+  addressProof?: string;
+  bankDetails?: string;
+  maritalStatus?: string;
+  bloodGroup?: string;
+  employmentType?: string;
+  salaryType?: string;
+  relationshipWithEmployee?: string;
   address: string;
   designation: string;
   department: string;
@@ -1652,13 +1747,13 @@ export interface IOtherEmployee extends Document {
   preferedShiftFrom: string;
   preferedShiftTo: string;
   comments: string;
-  profileImage: string;
+  profileImage?: string;
   applicationDate: Date;
-  currency: string;
+  currency?: string;
   expectedSalary: number;
   applicationStatus: string;
   preferedWorkingDays: string;
-  resume: any;
+  resume?: string | Buffer;
   status: string;
   createdDate: Date;
   createdBy: string;
@@ -1667,6 +1762,7 @@ export interface IOtherEmployee extends Document {
 }
 
 export interface IOtherEmployeeCreate {
+  tenantId: string;
   firstName: string;
   lastName: string;
   email: string;
@@ -1676,18 +1772,24 @@ export interface IOtherEmployeeCreate {
   city: string;
   dateOfBirth: string;
   gender: string;
-  residentialAddress: string;
   higherQualification: string;
-  universityName: string;
-  previousJob: string;
-  experience: number;
-  bankName: string;
-  accountNumber: number;
-  bankCode: string;
-  passportNumber: string;
+  skills?: string;
+  experience?: number;
+  accountNumber?: number;
   languagesKnown: string;
-  emergencyContactNumber: number;
-  relationshipWithEmployee: string;
+  emergencyContactNumber?: number;
+  emergencyContact?: string;
+  idType?: string;
+  idProof?: string;
+  educationalCertificate?: string;
+  experienceCertificate?: string;
+  governmentIdProof?: string;
+  addressProof?: string;
+  bankDetails?: string;
+  maritalStatus?: string;
+  bloodGroup?: string;
+  employmentType?: string;
+  salaryType?: string;
   address: string;
   designation: string;
   department: string;
@@ -1695,18 +1797,18 @@ export interface IOtherEmployeeCreate {
   preferedShiftFrom: string;
   preferedShiftTo: string;
   comments: string;
-  profileImage: string;
+  profileImage?: string;
   applicationDate: Date;
-  currency: string;
   expectedSalary: number;
   applicationStatus: string;
   preferedWorkingDays?: string;
-  resume: any;
+  resume?: string;
   status: string;
 }
 
 export interface IAdminMeetingCreate {
   meetingName: string;
+  tenantId: string;
   meetingId?: string;
   admin?: {
     adminId?: string;
@@ -1722,6 +1824,7 @@ export interface IAdminMeetingCreate {
     teacherName: string;
     teacherEmail: string;
   }[]; // <-- ✅ MUST be an array of teacher objects
+  participants?: IParticipant[];
   description: string;
   status: string;
   meetingStatus?: string;
@@ -1745,6 +1848,7 @@ export interface IAdminMeeting extends Document {
   startTime: any;
   endTime: any;
   teacher: string[];
+  participants?: IParticipant[];
   description: string;
   status: string;
   meetingStatus: string;
@@ -2042,6 +2146,8 @@ export interface ISalarywages extends Document {
   updatedDate: Date;
   updatedBy: string;
   isSalaryProcessed?: boolean;
+  salarySource?: string;
+  attendanceDate?: string;
 }
 
 export interface ISalarywagesCreate {
@@ -2063,6 +2169,8 @@ export interface ISalarywagesCreate {
   createdBy: string;
   updatedDate: Date;
   updatedBy: string;
+  salarySource?: string;
+  attendanceDate?: string;
 }
 
 export interface IPackage extends Document {
@@ -2093,7 +2201,14 @@ export interface IPackageCreate {
   updatedDate: Date;
   updatedBy: string;
 }
+export interface ILeaveAttachment {
+  fileName: string;
+  fileUrl: string;
+  mimeType: string;
+}
+
 export interface ILeaveRequestCreate {
+  requestId?: string;
   employeeId: string;
   name: string;
   role: string;
@@ -2103,8 +2218,8 @@ export interface ILeaveRequestCreate {
   leaveStatus: string;
   deductionDays?: number;
   approvedDays: number;
-  approvedId: string;
-  approvedName: string;
+  approvedId?: string;
+  approvedName?: string;
   reason: string;
   updatedLeave?: string;
   sickLeaveCount: number;
@@ -2115,9 +2230,11 @@ export interface ILeaveRequestCreate {
   createdBy?: string;
   updatedDate?: Date;
   updatedBy?: string;
+  attachments?: ILeaveAttachment[];
 }
 
 export interface ILeaveRequest extends Document {
+  requestId?: string;
   tenantId: string;
   employeeId: string;
   name: string;
@@ -2128,8 +2245,8 @@ export interface ILeaveRequest extends Document {
   leaveStatus: string;
   deductionDays?: number;
   approvedDays: number;
-  approvedId: string;
-  approvedName: string;
+  approvedId?: string;
+  approvedName?: string;
   reason: string;
   updatedLeave?: string;
   sickLeaveCount: number;
@@ -2140,9 +2257,11 @@ export interface ILeaveRequest extends Document {
   createdBy?: string;
   updatedDate?: Date;
   updatedBy?: string;
+  attachments?: ILeaveAttachment[];
 }
 
 export interface IleaveSummary {
+  requestId?: string;
   name: string;
   role: string;
   fromDate: Date;
@@ -2151,8 +2270,8 @@ export interface IleaveSummary {
   leaveStatus: string;
   leavesTaken: string;
   remainingLeaves: string;
-  approvedId: string;
-  approvedName: string;
+  approvedId?: string;
+  approvedName?: string;
   reason: string;
   updatedLeave?: string;
   status?: string;
@@ -2162,9 +2281,11 @@ export interface IleaveSummary {
   updatedBy?: string;
   approvedDays: number;
   deductionDays: number;
+  attachments?: ILeaveAttachment[];
 }
 
 export interface IleaveSummary extends Document {
+  requestId?: string;
   tenantId: string;
   employeeId: any;
   name: string;
@@ -2175,8 +2296,8 @@ export interface IleaveSummary extends Document {
   leaveStatus: string;
   leavesTaken: string;
   remainingLeaves: string;
-  approvedId: string;
-  approvedName: string;
+  approvedId?: string;
+  approvedName?: string;
   reason: string;
   updatedLeave?: string;
   status?: string;
@@ -2186,10 +2307,12 @@ export interface IleaveSummary extends Document {
   updatedBy?: string;
   approvedDays: number;
   deductionDays: number;
+  attachments?: ILeaveAttachment[];
 }
 
 export interface TeacherTimeSlots {
   name: string;
+  position?: string;
   from: string;
   to: string;
   isStatus: boolean;
@@ -2333,6 +2456,7 @@ export interface ITenantCreate {
   street: string;
   country?: string;
   companyRegistrationCertificate?: string;
+  gstCertificate?: string;
   addressProof?: string;
   plan?: string;
   activeLicense?: object;

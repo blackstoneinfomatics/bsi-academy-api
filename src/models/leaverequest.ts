@@ -5,6 +5,7 @@ import { appStatus, commonMessages, leave, leaveStatus } from "../config/message
 
 const leaverequestSchema = new Schema<ILeaveRequest>(
   {
+    requestId: { type: String, required: false },
     tenantId: { type: String, required: true },
     name: {  type: String, required: false },
     employeeId: {  type: String, required: true },
@@ -15,8 +16,8 @@ const leaverequestSchema = new Schema<ILeaveRequest>(
     deductionDays: { type: Number, required: false },
     approvedDays: { type: Number, required: false },
     leaveType: { type: String, required: true },
-    approvedId: {type: String, required: true},
-    approvedName: {type: String, required: true},
+    approvedId: {type: String, required: false},
+    approvedName: {type: String, required: false},
     reason: {type: String, required: true},
     updatedLeave: { type: String, required: false },
     sickLeaveCount:{ type: Number, required: false },
@@ -27,6 +28,17 @@ const leaverequestSchema = new Schema<ILeaveRequest>(
     createdBy: { type: String, required: false },
     updatedDate: { type: Date, required: false, default: Date.now },
     updatedBy: { type: String, required: false },
+    attachments: {
+      type: [
+        {
+          fileName: { type: String, required: true },
+          fileUrl: { type: String, required: true },
+          mimeType: { type: String, required: true },
+        },
+      ],
+      required: false,
+      default: [],
+    },
   },
   {
     collection: "leaverequest",
@@ -37,7 +49,7 @@ const leaverequestSchema = new Schema<ILeaveRequest>(
 export const zodleaverequestSchema = z.object({
   tenantId: z.string(),
   name: z.string().optional(),
-  employeeId: z.string(),
+  employeeId: z.string().optional(),
   role: z.string(),
   fromDate: z.string().refine((val) => !isNaN(Date.parse(val)), {
     message: commonMessages.INVALID_DATE_FORMAT,
@@ -46,10 +58,10 @@ export const zodleaverequestSchema = z.object({
     message: commonMessages.INVALID_DATE_FORMAT,
   }).transform((val) => new Date(val)).optional(),
   leaveType: z.enum([leaveStatus.PAID, leaveStatus.CASUAL, leaveStatus.SICK]),
-  leaveStatus: z.enum([leave.APPROVED, leave.REJECTED, leave.WAITINGLIST]),
+  leaveStatus: z.enum([leave.APPROVED, leave.REJECTED, leave.WAITINGLIST, leave.CANCELLED]),
    deductionDays:z.number().optional(),
   approvedDays: z.number().optional(),
-  approvedName: z.string(),
+  approvedName: z.string().optional(),
   updatedLeave: z.string().optional(),
   reason: z.string(),
   sickLeaveCount:z.number().optional(),
@@ -64,7 +76,11 @@ export const zodleaverequestSchema = z.object({
     message: commonMessages.INVALID_DATE_FORMAT,
   }).transform((val) => new Date(val)).optional(),
   UpdatedBy: z.string().optional(),
-
+  attachments: z.array(z.object({
+    fileName: z.string(),
+    fileUrl: z.string(),
+    mimeType: z.string(),
+  })).optional(),
 
 });
 export default model<ILeaveRequest>("LeaveRequest", leaverequestSchema);

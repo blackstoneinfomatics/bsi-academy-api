@@ -1,13 +1,37 @@
 import mongoose, { model, Schema } from "mongoose";
 
-import { IRecruitment } from "../../types/models.types";
+import { IRecruitment, IRecruitmentFieldChange } from "../../types/models.types";
 import { z } from "zod";
-import { applicationStatus, appStatus, commonMessages } from "../config/messages";
+import { appStatus, commonMessages } from "../config/messages";
+import {
+  RecruitmentApplicationStatus,
+  RecruitmentEmployment,
+  RecruitmentExperience,
+  RecruitmentTeaching,
+  RecruitmentPositions,
+  RecruitmentDays,
+} from "../shared/enum";
 
+const recruitmentFieldChangeSchema = new Schema<IRecruitmentFieldChange>(
+  {
+    field: { type: String, required: true },
+    oldValue: { type: Schema.Types.Mixed },
+    newValue: { type: Schema.Types.Mixed },
+    changedBy: { type: String, required: true },
+    changedByRole: { type: [String] },
+    changedAt: { type: Date, required: true },
+  },
+  { _id: false }
+);
 
 const recruitmentSchema = new Schema<IRecruitment>(
 {
 tenantId: { type: String, required: true },
+
+applicationStatus: {
+    type: String,
+    required: true,
+},
 candidateId: {
     type: String,
     required: true,
@@ -42,6 +66,31 @@ gender: {
     type: String,
     required: false
 },
+dateOfBirth: {
+    type: Date,
+    required: false
+},
+address: {
+    type: String,
+    required: false
+},
+highestQualification: { type: String, required: false },
+specialization: { type: String, required: false },
+university: { type: String, required: false },
+completionYear: { type: Number, required: false },
+experienceType: { type: String, required: false },
+teachingExperience: { type: Number, required: false },
+previousInstitutionName: { type: String, required: false },
+previousDesignation: { type: String, required: false },
+technicalSkills: { type: [String], required: false },
+teachingSkills: { type: [String], required: false },
+languages: { type: [String], required: false },
+employmentType: { type: String,required: false },
+teachingMode: { type: [String],required: false },
+availableWorkingDays: { type: [String], required: false },
+position: { type: String, required: false },
+currentSalary: { type: Number, required: false },
+joiningAvailability: { type: String, required: false },
 applicationDate:{
     type: Date,
     required: true,
@@ -56,110 +105,37 @@ candidatePhoneNumber:{
 },
 candidateCountry:{
  type: String,
- required: true,
+ required: false,
 },
 candidateCity:{
     type: String,
-    required: true,
+    required: false,
 },
 positionApplied:{
     type: String,
-    required: true,
+    required: false,
 },
+
 currency:{
     type: String,
-    required: true, 
+    required: false, 
 },
 expectedSalary:{
     type: Number,
     required: true, 
 },
+salaryType: { type: String, required: false },
+InterviewRemarks: { type: String, required: false },
 preferedWorkingHours:{
     type: String,
-    required: true,
+    required: false,
 },
 uploadResume:{
     type: String,
     required: false,
 },
-comments:{
-    type: String,
-    required: true,
-},
 
-applicationStatus:{
-    type: String,
-    required: false,
-},
-level:{
-    type: String,
-    required: false,
-},
-quranReading:{
-    type: String,
-    required: false,
-},
-tajweed:{
-    type: String,
-    required: false,
-},
-arabicWriting:{
-    type: String,
-    required: false,
-},
-arabicSpeaking:{
-    type: String,
-    required: false,
-},
-englishSpeaking:{
-    type: String,
-    required: false, 
-},
-preferedWorkingDays:{
-    type: String,
-    required: false,
-},
-overallRating:{
-    type: Number,
-    required: false,
-},
-professionalExperience:[{
 
-    jobRole: {
-      type: String,
-      required: false, 
-    },
-    organizationName: {
-      type: String,
-      required: false,
-    },
-    jobLocation: {
-      type: String,
-      required: false,
-    },
-    fromDate: {
-      type:Date,
-      required: false,
-    },
-      toDate: {
-      type:Date,
-      required: false,
-    },
-
-    jobDescription: {
-      type: String,
-      required: false,
-    },
-}],
-
-skills:{
-    type: String,
-    required: false,
-},
-status:{
-    type: String,
-    required: false,
-},
 createdDate:{
     type: Date,
     required: true,
@@ -168,6 +144,7 @@ createdBy:{
     type: String,
     required: true,
 },
+createdByRole: { type: [String], required: false },
 updatedDate:{
     type: Date,
     required: false,
@@ -175,7 +152,18 @@ updatedDate:{
 updatedBy:{
     type: String,
     required: false,
-}
+},
+updatedByRole: { type: [String], required: false },
+shortlistedBy: { type: String, required: false },
+shortlistedByRole: { type: [String], required: false },
+shortlistedAt: { type: Date, required: false },
+rejectedBy: { type: String, required: false },
+rejectedByRole: { type: [String], required: false },
+rejectedAt: { type: Date, required: false },
+approvedBy: { type: String, required: false },
+approvedByRole: { type: [String], required: false },
+approvedAt: { type: Date, required: false },
+changeHistory: { type: [recruitmentFieldChangeSchema], default: [] },
 },  
 {
     collection: "recruitment",
@@ -196,22 +184,81 @@ export const zodRecruitmentSchema = z.object({
     applicationDate: z.string().refine((val) => !isNaN(Date.parse(val)), {
         message: commonMessages.INVALID_DATE_FORMAT,
       }).transform((val) => new Date(val)).optional(),
+      dateOfBirth: z.string().refine((val) => !isNaN(Date.parse(val)), {
+        message: commonMessages.INVALID_DATE_FORMAT,
+      }).transform((val) => new Date(val)).optional(),
+      address: z.string().optional(),
+      highestQualification: z.string().optional(),
+      specialization: z.string().optional(),
+      university: z.string().optional(),
+      completionYear: z.preprocess((val) => val === "" || val == null ? undefined : typeof val === "string" ? parseInt(val, 10) : val, z.number().int().optional()),
+      experienceType: z.enum([
+          RecruitmentExperience.FRESHER,
+          RecruitmentExperience.EXPERIENCED
+      ]).optional(),
+      employmentType: z.enum([
+          RecruitmentEmployment.FULL_TIME,
+          RecruitmentEmployment.HALF_TIME,
+          RecruitmentEmployment.HOURLY
+      ]).optional(),
+      teachingExperience: z.preprocess((val) => val === "" || val == null ? undefined : typeof val === "string" ? parseFloat(val) : val, z.number().nonnegative().optional()),
+      previousInstitutionName: z.string().optional(),
+      previousDesignation: z.string().optional(),
+      technicalSkills: z.preprocess((val) => typeof val === "string" ? val.split(",").map((item) => item.trim()).filter(Boolean) : val, z.array(z.string()).optional()),
+      teachingSkills: z.preprocess((val) => typeof val === "string" ? val.split(",").map((item) => item.trim()).filter(Boolean) : val, z.array(z.string()).optional()),
+      languages: z.preprocess((val) => typeof val === "string" ? val.split(",").map((item) => item.trim()).filter(Boolean) : val, z.array(z.string()).optional()),
+      teachingMode: z.preprocess(
+        (val) => typeof val === "string" ? val.split(",").map((item) => item.trim()).filter(Boolean) : val,
+        z.array(z.enum([
+          RecruitmentTeaching.ONLINE,
+          RecruitmentTeaching.OFFLINE
+        ])).optional()
+      ),
+      availableWorkingDays: z.preprocess(
+        (val) => typeof val === "string" ? val.split(",").map((item) => item.trim()).filter(Boolean) : val,
+        z.array(z.enum([
+          RecruitmentDays.MONDAY,
+          RecruitmentDays.TUESDAY,
+          RecruitmentDays.WEDNESDAY,
+          RecruitmentDays.THURSDAY,
+          RecruitmentDays.FRIDAY,
+          RecruitmentDays.SATURDAY,
+          RecruitmentDays.SUNDAY
+        ])).optional()
+      ),
+    
+      currentSalary: z.preprocess((val) => val === "" || val == null ? undefined : typeof val === "string" ? parseFloat(val) : val, z.number().nonnegative().optional()),
+      joiningAvailability: z.string().optional(),
       candidateEmail: z.string().email() ,
       candidatePhoneNumber: z.preprocess(
         (val) => (typeof val === "string" ? parseInt(val, 10) : val), 
         z.number()
       ),
-      candidateCountry: z.string(),
-      candidateCity: z.string(),
-      positionApplied: z.string(),
-      currency: z.string(),
+      candidateCountry: z.string().optional(),
+      candidateCity: z.string().optional(),
+      positionApplied: z.string().optional(),
+      position: z.enum([
+        RecruitmentPositions.DEVELOPER,
+        RecruitmentPositions.UI_UX
+      ]).optional(),
+      currency: z.string().optional(),
       expectedSalary: z.preprocess(
         (val) => (typeof val === "string" ? parseInt(val, 10) : val), 
         z.number()
       ),
+      salaryType: z.string().optional(),
+      InterviewRemarks: z.string().optional(),
       preferedWorkingHours: z.string(),
-      comments: z.string().optional(),
-      applicationStatus: z.enum([applicationStatus.NEWAPPLICATION, applicationStatus.SHORTLISTED, applicationStatus.REJECTED, applicationStatus.WAITING, applicationStatus.SENDAPPROVAL, applicationStatus.APPROVED ]).optional(),
+      applicationStatus: z.enum([
+        RecruitmentApplicationStatus.NEWAPPLICATION,
+        RecruitmentApplicationStatus.SCHEDULED,
+        RecruitmentApplicationStatus.RESCHEDULED,
+        RecruitmentApplicationStatus.SHORTLISTED,
+        RecruitmentApplicationStatus.APPROVED,
+        RecruitmentApplicationStatus.REJECTED,
+        RecruitmentApplicationStatus.WAITING,
+        RecruitmentApplicationStatus.SENDAPPROVAL
+      ]).optional(),
       level: z.string().optional(),
       quranReading: z.string().optional(),
       tajweed: z.string().optional(),

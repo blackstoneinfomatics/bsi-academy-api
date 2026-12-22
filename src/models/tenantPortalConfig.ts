@@ -78,10 +78,9 @@ export default mongoose.model<ITenantPortalConfig>(
 // ---------------------------------------------------------------------------
 // Validation
 // ---------------------------------------------------------------------------
-// The tenant_portal_config document is seeded (as a Default snapshot of Global)
-// when the tenant subscribes to a portal - it always already exists by the time
-// these APIs are called. These operations only ADD a Custom entry into that
-// existing document and enable it; they never create the root document.
+// Default portal configs are seeded during subscription sync. Custom portal
+// configs are created with the tenant portal and can be recreated on demand
+// when an existing tenant portal is missing its config document.
 // moduleType/childModuleType/featuretype are always forced to PortalType.CUSTOM
 // in the operations layer, never accepted from the request payload.
 

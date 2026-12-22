@@ -1,12 +1,18 @@
 
 
 
-import { IRecruitment, IRecruitmentCreate } from "../../types/models.types";
+import {
+  IRecruitment,
+  IRecruitmentCreate,
+  IRecruitmentFieldChange,
+} from "../../types/models.types";
 import RecruitModel from "../models/recruitment"
+import RecruitmentInterviewScheduleModel from "../models/recruitmentInterviewSchedule";
 import { GetAllApplicationsRecordsParams, GetAllTeachersRecordsParams } from "../shared/enum";
 import { applicationStatus } from "../config/messages";
 import AppLogger from "../helpers/logging";
 import { Types } from "mongoose";
+import { isEqual } from "lodash";
 import User from "../models/users";
 import EmailTemplate from "../models/emailTemplate";
 import { sendEmailClient } from "../shared/email";
@@ -16,34 +22,31 @@ import { generateSlotsFromUserSchedule } from "../redis/handler/teacherSlotHande
 import { academicAvailableTeachers } from "../kafka/producers/academicProducer";
 import SalaryAndWages from "../models/empwages";
 import classShedule from "../models/classShedule"
-
-export interface IRecruitmentUpdate{
-  supervisor:{
-    supervisorId?: string;
-  };
-comments?: string,
-applicationStatus: any,
-level?: string,
-quranReading?: string,
-tajweed?: string,
-arabicWriting?: string,
-arabicSpeaking?: string,
-englishSpeaking?: string,
-preferedWorkingDays?: string,
-overallRating?: number,
-status: string,
-updatedDate?: Date,
-}
-
+import {
+  RecruitmentInterviewMode,
+  RecruitmentInterviewPlatform,
+} from "../shared/enum";
+import { IRecruitmentInterviewSchedule } from "../../types/models.types";
+import { hashPassword } from "../shared/common";
+import axios from "axios";
+import { config } from "../config/env";
+import TenantModel from "../models/tenants";
 
 export interface IRecruitmentAdminUpdate{
-  supervisor:{
-    supervisorId?: string;
-  };
-    applicationStatus: string,
-    status:string,
-    updatedDate?: Date
- }
+  tenantId?: string;
+  applicationStatus?: string;
+  gender?: string;
+  preferedWorkingHours?: string;
+  updatedBy: string;
+  updatedByRole?: string[];
+}
+
+export class RecruitmentApprovalValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "RecruitmentApprovalValidationError";
+  }
+}
 
 /**
  * Creates a new user.
@@ -53,7 +56,11 @@ export interface IRecruitmentAdminUpdate{
 export const createRecruitment = async (  payload: IRecruitmentCreate
 ): Promise<IRecruitment | { error: any }> => {
 
-     const newRecruit = new RecruitModel(payload);
+     const createdAt = payload.createdDate || new Date();
+     const newRecruit = new RecruitModel({
+       ...payload,
+       createdDate: createdAt,
+     });
 
         // if (newRecruit.applicationDate?.toDateString() === new Date().toDateString()) {
         //      return {
@@ -68,9 +75,308 @@ export const createRecruitment = async (  payload: IRecruitmentCreate
       return savedUser;
 }
 
+const normalizeInterviewDay = (date: Date): Date =>
+  new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
+
+const GOOGLE_MEET_BROWSER_SHORTCUT = "https://meet.google.com/new";
+
+const isInterviewSlotBooked = async (
+  interviewDate: Date,
+  interviewTime: string
+): Promise<boolean> => {
+  const interviewDay = normalizeInterviewDay(interviewDate);
+  const nextInterviewDay = new Date(interviewDay.getTime() + 24 * 60 * 60 * 1000);
+  const bookedSlot = await RecruitmentInterviewScheduleModel.exists({
+    interviewDate: { $gte: interviewDay, $lt: nextInterviewDay },
+    interviewTime,
+  });
+
+  return !!bookedSlot;
+};
+
+
+
+
+const getInterviewScheduleEmailTemplate = async () => {
+  const emailTemplate = await EmailTemplate.findOne({
+    templateKey: "Recruitment Interview Schedule",
+    status: "Active",
+  }).exec();
+
+
+  if (!emailTemplate) {
+    throw new Error(
+      'Active email template not found (templateKey: "Recruitment Interview Schedule")'
+    );
+  }
+
+
+  return emailTemplate;
+};
+
+
+const sendInterviewScheduleEmail = async (
+  recruitment: Pick<
+    IRecruitment,
+    "candidateFirstName" | "candidateEmail" | "position" | "teachingExperience"
+  >,
+  templateContent: string,
+  interviewDate: Date,
+  interviewTime: string,
+  interviewMode: RecruitmentInterviewMode,
+  interviewPlatform: RecruitmentInterviewPlatform | undefined,
+  interviewMeetingLink: string
+): Promise<void> => {
+  const formattedInterviewDate = interviewDate.toLocaleDateString("en-US", {
+    year: "numeric",
+    month: "long",
+    day: "numeric",
+    timeZone: "UTC",
+  });
+  const values: Record<string, string> = {
+    username: recruitment.candidateFirstName,
+    candidatefirstname: recruitment.candidateFirstName,
+    candidatename: recruitment.candidateFirstName,
+    position: recruitment.position || "",
+    teachingexperience: String(recruitment.teachingExperience ?? ""),
+    date: formattedInterviewDate,
+    meetingtime: interviewTime,
+    meetingmode: interviewMode,
+    interviewmode: interviewMode,
+    meetingplatform: interviewPlatform || interviewMode,
+    zoomlink: interviewMeetingLink,
+    interviewdate: formattedInterviewDate,
+    interviewtime: interviewTime,
+    interviewplatform: interviewPlatform || "",
+    interviewmeetinglink: interviewMeetingLink,
+  };
+  const normalizePlaceholder = (key: string) =>
+    key.replace(/[\s_-]/g, "").toLowerCase();
+  const htmlPart = templateContent
+    .replace(/<([a-zA-Z][\w -]*)>/g, (placeholder, key: string) =>
+      values[normalizePlaceholder(key)] ?? placeholder
+    )
+    .replace(/{{\s*([\w -]+)\s*}}/g, (placeholder, key: string) =>
+      values[normalizePlaceholder(key)] ?? placeholder
+    );
+
+
+  await sendEmailClient(
+    [{ email: recruitment.candidateEmail }],
+    `Interview Schedule - ${recruitment.candidateFirstName}`,
+    htmlPart
+  );
+};
+
+export const createRecruitmentInterviewSchedule = async (
+  recruitmentId: string,
+  interviewDate: Date,
+  interviewTime: string,
+  interviewPlatform: RecruitmentInterviewPlatform | undefined,
+  interviewMode: RecruitmentInterviewMode
+): Promise<IRecruitmentInterviewSchedule | { duplicate: "recruitment" | "slot" } | null> => {
+  const recruitment = await RecruitModel.findById(recruitmentId)
+    .select("tenantId candidateFirstName candidateEmail position teachingExperience")
+    .exec();
+
+  if (!recruitment) {
+    return null;
+  }
+
+  const existingSchedule = await RecruitmentInterviewScheduleModel.exists({
+    recruitmentId: recruitment._id,
+  });
+
+  if (existingSchedule) {
+    return { duplicate: "recruitment" };
+  }
+
+  if (await isInterviewSlotBooked(interviewDate, interviewTime)) {
+    return { duplicate: "slot" };
+  }
+
+  const emailTemplate = await getInterviewScheduleEmailTemplate();
+  const tenant = await TenantModel.findOne({ tenantCode: recruitment.tenantId })
+    .select("timeZone")
+    .lean();
+  const timeZone = tenant?.timeZone || "UTC";
+  const interviewDay = normalizeInterviewDay(interviewDate);
+  let interviewMeetingLink = "";
+  if (interviewMode === RecruitmentInterviewMode.ONLINE) {
+    if (!interviewPlatform) {
+      throw new Error("Interview platform is required for online interviews");
+    }
+    interviewMeetingLink = await createInterviewMeeting({
+      candidateFirstName: recruitment.candidateFirstName,
+      interviewDate: interviewDay,
+      interviewTime,
+      timeZone,
+      interviewPlatform,
+    });
+  }
+
+  const schedule = new RecruitmentInterviewScheduleModel({
+    recruitmentId: recruitment._id,
+    tenantId: recruitment.tenantId,
+    candidateFirstName: recruitment.candidateFirstName,
+    position: recruitment.position,
+    teachingExperience: recruitment.teachingExperience,
+    interviewDate: interviewDay,
+    interviewTime,
+    interviewMode,
+    interviewPlatform:
+      interviewMode === RecruitmentInterviewMode.ONLINE
+        ? interviewPlatform
+        : undefined,
+    interviewmeetinglink: interviewMeetingLink,
+  });
+
+  const savedSchedule = await schedule.save();
+  await RecruitModel.updateOne(
+    { _id: recruitment._id },
+    { $set: { applicationStatus: applicationStatus.SCHEDULED } }
+  ).exec();
+  await sendInterviewScheduleEmail(
+    recruitment,
+    emailTemplate.templateContent,
+    interviewDay,
+    interviewTime,
+    interviewMode,
+    interviewPlatform,
+    interviewMeetingLink
+  );
+
+  return savedSchedule;
+};
+
+export const rescheduleRecruitmentInterview = async (
+  recruitmentId: string,
+  interviewDate: Date,
+  interviewTime: string,
+  interviewPlatform: RecruitmentInterviewPlatform | undefined,
+  interviewMode?: RecruitmentInterviewMode,
+  rescheduleReason?: string,
+  createdBy?: string,
+  reschedulerTenantId?: string
+): Promise<IRecruitmentInterviewSchedule | { duplicate: "slot" } | null> => {
+  const recruitment = await RecruitModel.findById(recruitmentId).exec();
+  if (!recruitment || recruitment.tenantId !== reschedulerTenantId) {
+    return null;
+  }
+
+  const schedule = await RecruitmentInterviewScheduleModel.findOne({
+    recruitmentId: recruitment._id,
+  }).exec();
+  if (!schedule) {
+    return null;
+  }
+
+  const interviewDay = new Date(Date.UTC(
+    interviewDate.getUTCFullYear(),
+    interviewDate.getUTCMonth(),
+    interviewDate.getUTCDate()
+  ));
+  const nextInterviewDay = new Date(interviewDay.getTime() + 24 * 60 * 60 * 1000);
+  const existingSlot = await RecruitmentInterviewScheduleModel.exists({
+    _id: { $ne: schedule._id },
+    interviewDate: { $gte: interviewDay, $lt: nextInterviewDay },
+    interviewTime,
+    interviewPlatform,
+  });
+
+  if (existingSlot) {
+    return { duplicate: "slot" };
+  }
+
+  const resolvedInterviewMode =
+    interviewMode ?? schedule.interviewMode ?? RecruitmentInterviewMode.ONLINE;
+  const resolvedInterviewPlatform =
+    resolvedInterviewMode === RecruitmentInterviewMode.ONLINE
+      ? interviewPlatform ?? schedule.interviewPlatform
+      : undefined;
+
+  if (
+    resolvedInterviewMode === RecruitmentInterviewMode.ONLINE &&
+    !resolvedInterviewPlatform
+  ) {
+    throw new Error("Interview platform is required for online interviews");
+  }
+
+  if (resolvedInterviewMode === RecruitmentInterviewMode.OFFLINE) {
+    schedule.interviewmeetinglink = "";
+  } else {
+    if (!resolvedInterviewPlatform) {
+      throw new Error("Interview platform is required for online interviews");
+    }
+
+    if (
+      schedule.interviewMode !== RecruitmentInterviewMode.ONLINE ||
+      schedule.interviewPlatform !== resolvedInterviewPlatform ||
+      resolvedInterviewPlatform === RecruitmentInterviewPlatform.GOOGLE_MEET
+    ) {
+      const tenant = await TenantModel.findOne({ tenantCode: recruitment.tenantId })
+        .select("timeZone")
+        .lean();
+      schedule.interviewmeetinglink = await createInterviewMeeting({
+        candidateFirstName: recruitment.candidateFirstName,
+        interviewDate: interviewDay,
+        interviewTime,
+        timeZone: tenant?.timeZone || "UTC",
+        interviewPlatform: resolvedInterviewPlatform,
+      });
+    }
+  }
+
+  schedule.previousInterviewDate = schedule.interviewDate;
+  schedule.previousInterviewTime = schedule.interviewTime;
+  if (rescheduleReason !== undefined) {
+    schedule.rescheduleReason = rescheduleReason;
+  }
+  if (createdBy !== undefined) {
+    schedule.createdBy = createdBy;
+  }
+  schedule.interviewDate = interviewDay;
+  schedule.interviewTime = interviewTime;
+  schedule.interviewMode = resolvedInterviewMode;
+  schedule.interviewPlatform = resolvedInterviewPlatform;
+  const savedSchedule = await schedule.save();
+
+  await RecruitModel.updateOne(
+    { _id: recruitment._id },
+    { $set: { applicationStatus: applicationStatus.RESCHEDULED } }
+  ).exec();
+
+  return savedSchedule;
+};
+
 export const getAllApplicantsRecords = async (
   params: GetAllApplicationsRecordsParams
-): Promise<{ totalCount: number; applicants: IRecruitment[] }> => {
+): Promise<{
+  totalCount: number;
+  applicants: Array<
+    Omit<
+      IRecruitment,
+      | "updatedBy"
+      | "updatedDate"
+      | "shortlistedBy"
+      | "shortlistedAt"
+      | "rejectedBy"
+      | "rejectedAt"
+      | "approvedBy"
+      | "approvedAt"
+    > & {
+      updatedBy: string | null;
+      updatedDate: Date | null;
+      shortlistedBy: string | null;
+      shortlistedAt: Date | null;
+      rejectedBy: string | null;
+      rejectedAt: Date | null;
+      approvedBy: string | null;
+      approvedAt: Date | null;
+      interviewSchedule: IRecruitmentInterviewSchedule | null;
+    }
+  >;
+}> => {
   const { searchText, offset, limit, filterValues } = params;
   const query: any = {};
 
@@ -138,25 +444,63 @@ if (filterValues?.positionApplied) {
   }
 
   const applicants = await RecruitModel.find(query)
-  .sort({ applicationDate: -1 })
-  .lean()
-  .exec();
+    .sort({ applicationDate: -1 })
+    .lean()
+    .exec();
+
+  const interviewSchedules = applicants.length
+    ? await RecruitmentInterviewScheduleModel.find({
+        recruitmentId: { $in: applicants.map((applicant) => applicant._id) },
+      })
+        .lean()
+        .exec()
+    : [];
+  const interviewSchedulesByRecruitmentId = new Map(
+    interviewSchedules.map((schedule) => [String(schedule.recruitmentId), schedule])
+  );
 
 const totalCount = applicants.length;
 
   return {
     totalCount,
-    applicants: applicants as IRecruitment[]
+    applicants: applicants.map((applicant) => ({
+      ...applicant,
+      createdByRole: applicant.createdByRole ?? [],
+      updatedBy: applicant.updatedBy ?? null,
+      updatedByRole: applicant.updatedByRole ?? [],
+      updatedDate: applicant.updatedDate ?? null,
+      shortlistedBy: applicant.shortlistedBy ?? null,
+      shortlistedByRole: applicant.shortlistedByRole ?? [],
+      shortlistedAt: applicant.shortlistedAt ?? null,
+      rejectedBy: applicant.rejectedBy ?? null,
+      rejectedByRole: applicant.rejectedByRole ?? [],
+      rejectedAt: applicant.rejectedAt ?? null,
+      approvedBy: applicant.approvedBy ?? null,
+      approvedByRole: applicant.approvedByRole ?? [],
+      approvedAt: applicant.approvedAt ?? null,
+      interviewSchedule:
+        interviewSchedulesByRecruitmentId.get(String(applicant._id)) ?? null,
+    })),
   };
 };
 
 
-export const getApplicantRecordById = async (
-  id: string
-): Promise<IRecruitment | null> => {
-  return RecruitModel.findOne({
-    _id: new Types.ObjectId(id),
-  }).lean();
+export const getApplicantRecordById = async (id: string) => {
+  const applicant = await RecruitModel.findById(id).lean().exec();
+  if (!applicant) {
+    return null;
+  }
+
+  const interviewSchedule = await RecruitmentInterviewScheduleModel.findOne({
+    recruitmentId: applicant._id,
+  })
+    .lean()
+    .exec();
+
+  return {
+    ...applicant,
+    interviewSchedule: interviewSchedule ?? null,
+  };
 };
 
 /**
@@ -168,14 +512,11 @@ export const getApplicantRecordById = async (
  */
 export const updateApplicantById = async (
   id: string,
-  payload: Partial<IRecruitmentUpdate>
+  payload: Partial<IRecruitmentCreate>,
+  tenantId: string,
+  supervisorId: string,
 ): Promise<IRecruitment | null> => {
-
-  return RecruitModel.findOneAndUpdate(
-    { _id: new Types.ObjectId(id) },
-    { $set: payload },
-    { new: true }
-  ).lean();
+  return updateRecruitmentWithHistory(id, payload, tenantId, supervisorId);
 };
 
 
@@ -192,59 +533,65 @@ export const updateApplicantByAdminId = async (
   payload: Partial<IRecruitmentAdminUpdate>
 ): Promise<IRecruitment | null> => {
   try {
-    const getSupervisor = (await User.findOne({
-      _id: payload.supervisor?.supervisorId,
-    }).exec()) as | {
-      _id: Types.ObjectId | string;
-      userName?: string;
-      email?: string;
-      role?: string[];
-    }
-      | null;
-
     const approvalData = await RecruitModel.findOne({
       _id: new Types.ObjectId(id),
+      ...(payload.tenantId ? { tenantId: payload.tenantId } : {}),
     }).lean();
 
-    let approvedData;
-
+    const canAdminReview =
+      approvalData?.applicationStatus === applicationStatus.SHORTLISTED ||
+      (approvalData?.applicationStatus === applicationStatus.APPROVED &&
+        payload.applicationStatus === applicationStatus.APPROVED);
+    const preferredWorkingHours =
+      payload.preferedWorkingHours ?? approvalData?.preferedWorkingHours;
     if (
-      getSupervisor &&
-      approvalData &&
-      approvalData.applicationStatus === applicationStatus.NEWAPPLICATION
+      canAdminReview &&
+      payload.applicationStatus === applicationStatus.APPROVED &&
+      typeof preferredWorkingHours === "string" &&
+      preferredWorkingHours.trim()
     ) {
-      const supervisorRole = getSupervisor.role?.[0] ?? "";
-
-      const updatedApprovalData = {
-        ...approvalData,
-        supervisor: {
-          supervisorId: getSupervisor._id.toString(),
-          supervisorName: getSupervisor.userName,
-          supervisorEmail: getSupervisor.email,
-          supervisorRole,
-        },
-        status: "Active",
-      };
-
-      approvedData = await RecruitModel.findOneAndUpdate(
-        { _id: new Types.ObjectId(id) },
-        { $set: updatedApprovalData },
-        { new: true }
-      ).lean();
-    } else if (
-      approvalData &&
-      (approvalData.applicationStatus === applicationStatus.SHORTLISTED ||
-        approvalData.applicationStatus === applicationStatus.SENDAPPROVAL)
-    ) {
-      approvedData = await RecruitModel.findOneAndUpdate(
-        { _id: new Types.ObjectId(id) },
-        { $set: payload },
-        { new: true }
-      ).lean();
+      try {
+        parsePreferredWorkingHours(preferredWorkingHours);
+      } catch (error) {
+        throw new RecruitmentApprovalValidationError(
+          error instanceof Error
+            ? error.message
+            : "Preferred working hours are invalid",
+        );
+      }
     }
+    if (
+      canAdminReview &&
+      payload.applicationStatus === applicationStatus.APPROVED
+    ) {
+      const existingTeacher = await User.findOne({
+        tenantId: payload.tenantId,
+        userId: approvalData?.candidateId,
+        role: "TEACHER",
+      })
+        .select("_id")
+        .lean()
+        .exec();
+      const gender = payload.gender ?? approvalData?.gender;
+      if (!existingTeacher && !(typeof gender === "string" && gender.trim())) {
+        throw new RecruitmentApprovalValidationError(
+          "Candidate gender is required to create the teacher account",
+        );
+      }
+    }
+    const approvedData = canAdminReview
+      ? await updateRecruitmentWithHistory(id, payload, payload.tenantId)
+      : null;
 
     if (!approvedData) {
-      console.warn("No applicant record updated.");
+      console.warn("No applicant record updated.", {
+        applicantId: id,
+        tenantId: payload.tenantId ?? null,
+        applicantFound: Boolean(approvalData),
+        currentApplicationStatus: approvalData?.applicationStatus ?? null,
+        requestedApplicationStatus: payload.applicationStatus ?? null,
+        tenantScoped: Boolean(payload.tenantId),
+      });
       return null;
     }
 
@@ -262,128 +609,312 @@ export const updateApplicantByAdminId = async (
   }
 };
 
+const updateRecruitmentWithHistory = async (
+  id: string,
+  payload: Partial<IRecruitmentCreate> & Partial<IRecruitmentAdminUpdate>,
+  tenantId?: string,
+  supervisorId?: string,
+): Promise<IRecruitment | null> => {
+  const updatedBy = payload.updatedBy?.trim();
+  if (!updatedBy) {
+    throw new Error("updatedBy is required to record recruitment changes");
+  }
+
+  const existing = await RecruitModel.findOne({
+    _id: new Types.ObjectId(id),
+    ...(tenantId ? { tenantId } : {}),
+    ...(supervisorId ? { "supervisor.supervisorId": supervisorId } : {}),
+  }).exec();
+  if (!existing) {
+    return null;
+  }
+
+  const changedAt = new Date();
+  const previousApplicationStatus = existing.applicationStatus;
+  const excludedFields = new Set([
+    "tenantId",
+    "createdBy",
+    "createdByRole",
+    "createdDate",
+    "updatedBy",
+    "updatedByRole",
+    "updatedDate",
+    "shortlistedBy",
+    "shortlistedByRole",
+    "shortlistedAt",
+    "rejectedBy",
+    "rejectedByRole",
+    "rejectedAt",
+    "approvedBy",
+    "approvedByRole",
+    "approvedAt",
+  ]);
+  const changes = Object.entries(payload).reduce<Record<string, unknown>>(
+    (result, [field, value]) => {
+      if (!excludedFields.has(field) && value !== undefined) {
+        result[field] = value;
+      }
+      return result;
+    },
+    {}
+  );
+
+  const changeHistory: IRecruitmentFieldChange[] = [];
+  for (const [field, newValue] of Object.entries(changes)) {
+    const oldValue = existing.get(field);
+    if (!isEqual(oldValue, newValue) && field === "applicationStatus") {
+      changeHistory.push({
+        field,
+        oldValue,
+        newValue,
+        changedBy: updatedBy,
+        changedByRole: payload.updatedByRole,
+        changedAt,
+      });
+    }
+    existing.set(field, newValue);
+  }
+
+  existing.updatedBy = updatedBy;
+  existing.updatedByRole = payload.updatedByRole;
+  existing.updatedDate = changedAt;
+  if (
+    payload.applicationStatus === applicationStatus.SHORTLISTED &&
+    previousApplicationStatus !== applicationStatus.SHORTLISTED
+  ) {
+    existing.shortlistedBy = updatedBy;
+    existing.shortlistedByRole = payload.updatedByRole;
+    existing.shortlistedAt = changedAt;
+  } else if (
+    payload.applicationStatus === applicationStatus.REJECTED &&
+    previousApplicationStatus !== applicationStatus.REJECTED
+  ) {
+    existing.rejectedBy = updatedBy;
+    existing.rejectedByRole = payload.updatedByRole;
+    existing.rejectedAt = changedAt;
+  } else if (
+    payload.applicationStatus === applicationStatus.APPROVED &&
+    previousApplicationStatus !== applicationStatus.APPROVED
+  ) {
+    existing.approvedBy = updatedBy;
+    existing.approvedByRole = payload.updatedByRole;
+    existing.approvedAt = changedAt;
+  }
+
+  if (changeHistory.length > 0) {
+    existing.changeHistory.push(...changeHistory);
+  }
+
+  return existing.save();
+};
+
 async function createTeacherPortalPortal(updateData: any) {
-  console.log("Creating teacher portal for:", updateData);
-
-  const specialChars = '@#$%&*!';
-  const randomNum = Math.floor(Math.random() * 1000);
-  const randomSpecial = specialChars[Math.floor(Math.random() * specialChars.length)];
-  const firstThreeChars = updateData.candidateFirstName.substring(0, 3);
-  const reversedUsername = updateData.candidateFirstName.split('').reverse().join('');
-  const password = `${firstThreeChars}${randomSpecial}${randomNum}${reversedUsername}`;
-
-  const createTeacherPortal = await User.create({
-    userName: updateData.candidateFirstName,
-    email: updateData.candidateEmail,
-    password: password,
-    profileImage: null,
+  const preferredWorkingHours =
+    typeof updateData.preferedWorkingHours === "string"
+      ? updateData.preferedWorkingHours.trim()
+      : "";
+  const shiftTimes = preferredWorkingHours
+    ? parsePreferredWorkingHours(preferredWorkingHours)
+    : null;
+  let saveTeacher = await User.findOne({
+    tenantId: updateData.tenantId,
     userId: updateData.candidateId,
     role: "TEACHER",
-    position: updateData.positionApplied,
-    gender: updateData.gender,
-    status: "Active",
-    createdBy: "Admin",
-    createdDate: new Date(),
-    lastUpdatedBy: "Admin",
-    updatedDate: new Date(),
-  });
-
-  const emailTemplate = await EmailTemplate.findOne({
-    templateKey: 'Teacher Portal',
   }).exec();
 
-  if (emailTemplate) {
-    const emailTo = [{ email: createTeacherPortal.email }];
-    const subject = "Welcome To Alfurqan Team";
-    const htmlPart = emailTemplate.templateContent
-      .replace('<username>', createTeacherPortal.userName)
-      .replace('<username>', createTeacherPortal.userName)
-      .replace('<password>', createTeacherPortal.password);
-    sendEmailClient(emailTo, subject, htmlPart);
+  if (!saveTeacher) {
+    const specialChars = "@#$%&*!";
+    const randomNum = Math.floor(Math.random() * 1000);
+    const randomSpecial = specialChars[Math.floor(Math.random() * specialChars.length)];
+    const firstThreeChars = updateData.candidateFirstName.substring(0, 3);
+    const reversedUsername = updateData.candidateFirstName.split("").reverse().join("");
+    const password = `${firstThreeChars}${randomSpecial}${randomNum}${reversedUsername}`;
+    const hashedPassword = await hashPassword(password);
+
+    saveTeacher = await User.create({
+      tenantId: updateData.tenantId,
+      userName: updateData.candidateFirstName,
+      email: updateData.candidateEmail,
+      password: hashedPassword,
+      profileImage: null,
+      userId: updateData.candidateId,
+      role: "TEACHER",
+      position: updateData.positionApplied,
+      gender: updateData.gender,
+      status: "Active",
+      createdBy: "Admin",
+      createdDate: new Date(),
+      lastUpdatedBy: "Admin",
+      updatedDate: new Date(),
+    });
+
+    const emailTemplate = await EmailTemplate.findOne({
+      templateKey: "Teacher Portal",
+    }).exec();
+
+    if (emailTemplate) {
+      const emailTo = [{ email: saveTeacher.email }];
+      const subject = "Welcome To Our Team";
+      const htmlPart = emailTemplate.templateContent
+        .replace("<username>", saveTeacher.userName)
+        .replace("<username>", saveTeacher.userName)
+        .replace("<password>", password);
+      sendEmailClient(emailTo, subject, htmlPart);
+    }
   }
 
-  const saveTeacher = await createTeacherPortal.save();
-console.log("Teacher portal created:", saveTeacher);
-  // Add salary and wage records with error handling
   const salaryRecords = [
     {
+      tenantId: saveTeacher.tenantId,
       employeeName: saveTeacher.userName,
       employeeId: saveTeacher.userId,
-       classType:{
-            className: "TRAILCLASS",
-            hoursMins: "1 day",
-            rate: 2,
-            currency: "$",
-        },
-       status:"Active",
-       createdDate:  new Date(),
-       createdBy: "Admin",
-       updatedDate:  new Date(),
-       updatedBy:  "Admin"
+      classType: {
+        className: "TRAILCLASS",
+        hoursMins: "1 day",
+        rate: 2,
+        currency: "$",
+      },
+      status: "Active",
+      createdDate: new Date(),
+      createdBy: "Admin",
+      updatedDate: new Date(),
+      updatedBy: "Admin",
     },
     {
+      tenantId: saveTeacher.tenantId,
       employeeName: saveTeacher.userName,
       employeeId: saveTeacher.userId,
-             classType:{
-            className: "REGULARCLASS",
-            hoursMins: "60 min",
-            rate: 4,
-            currency: "$",
-        },
-       status:"Active",
-       createdDate:  new Date(),
-       createdBy: "Admin",
-       updatedDate:  new Date(),
-       updatedBy:  "Admin"
+      classType: {
+        className: "REGULARCLASS",
+        hoursMins: "60 min",
+        rate: 4,
+        currency: "$",
+      },
+      status: "Active",
+      createdDate: new Date(),
+      createdBy: "Admin",
+      updatedDate: new Date(),
+      updatedBy: "Admin",
     },
-    
     {
+      tenantId: saveTeacher.tenantId,
       employeeName: saveTeacher.userName,
       employeeId: saveTeacher.userId,
-             classType:{
-            className: "GRUOPCLASS",
-            hoursMins: "60 min",
-            rate: 6,
-            currency: "$",
-        },
-       status:"Active",
-       createdDate:  new Date(),
-       createdBy: "Admin",
-       updatedDate:  new Date(),
-       updatedBy:  "Admin"
+      classType: {
+        className: "GRUOPCLASS",
+        hoursMins: "60 min",
+        rate: 6,
+        currency: "$",
+      },
+      status: "Active",
+      createdDate: new Date(),
+      createdBy: "Admin",
+      updatedDate: new Date(),
+      updatedBy: "Admin",
     },
-    
   ];
 
-  try {
-  const resuit =  await SalaryAndWages.insertMany(salaryRecords);
-  console.log(">>>>>>>>>>>>>>>>:", resuit);
-
-
-    console.log("Salary and wage records inserted successfully.");
-  } catch (error) {
-    console.error("Error inserting salary and wage records:", error);
-    // Optionally, throw or handle error based on your application flow
+  const existingSalaryRecords = await SalaryAndWages.find({
+    tenantId: saveTeacher.tenantId,
+    employeeId: saveTeacher.userId,
+    "classType.className": {
+      $in: salaryRecords.map(({ classType }) => classType.className),
+    },
+  })
+    .select("classType.className")
+    .lean()
+    .exec();
+  const existingClassNames = new Set(
+    existingSalaryRecords.map((record) => record.classType.className)
+  );
+  const missingSalaryRecords = salaryRecords.filter(
+    ({ classType }) => !existingClassNames.has(classType.className)
+  );
+  if (missingSalaryRecords.length > 0) {
+    await SalaryAndWages.insertMany(missingSalaryRecords);
   }
 
-  const result = await createShiftSchedule(saveTeacher, updateData);
-  await generateSlotsFromUserSchedule(result);
+  const shiftSchedule = shiftTimes
+    ? await createShiftSchedule(saveTeacher, updateData, shiftTimes)
+    : await ShiftSchedule.findOne({
+        tenantId: saveTeacher.tenantId,
+        teacherId: saveTeacher.userId,
+        role: "TEACHER",
+      }).exec();
+  if (shiftSchedule) {
+    await generateSlotsFromUserSchedule(shiftSchedule);
+  }
   await academicAvailableTeachers({ event: 'create' });
 
-  console.log("Teacher portal created:", saveTeacher);
   return saveTeacher;
 }
 
+const parsePreferredWorkingHours = (
+  value: string
+): { startTime: string; endTime: string } => {
+  if (typeof value !== "string" || !value.trim()) {
+    throw new Error("A preferred working-hours range is required");
+  }
 
-async function createShiftSchedule(saveTeacher: any, updateData: any) {
+  const range = value.trim().match(/^(.+?)\s*(?:-|–|—|\bto\b)\s*(.+)$/i);
+  if (!range) {
+    throw new Error(`Invalid preferred working-hours range: ${value}`);
+  }
+
+  const to24HourTime = (input: string): string | null => {
+    const match = input.trim().match(/^(\d{1,2})(?::(\d{2}))?\s*(AM|PM)?$/i);
+    if (!match) {
+      return null;
+    }
+
+    let hours = Number(match[1]);
+    const minutes = Number(match[2] ?? "0");
+    const meridiem = match[3]?.toUpperCase();
+    if (minutes > 59) {
+      return null;
+    }
+
+    if (meridiem) {
+      if (hours < 1 || hours > 12) {
+        return null;
+      }
+      hours = (hours % 12) + (meridiem === "PM" ? 12 : 0);
+    } else if (hours > 23) {
+      return null;
+    }
+
+    return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}`;
+  };
+
+  const startTime = to24HourTime(range[1]);
+  const endTime = to24HourTime(range[2]);
+  if (!startTime || !endTime || startTime >= endTime) {
+    throw new Error(`Invalid preferred working-hours range: ${value}`);
+  }
+
+  return { startTime, endTime };
+};
+
+async function createShiftSchedule(
+  saveTeacher: any,
+  updateData: any,
+  shiftTimes: { startTime: string; endTime: string }
+) {
   const startDate = new Date();
   const endDate = new Date(startDate);
   endDate.setDate(startDate.getDate() + 40);
 
-  const workhrs = updateData.preferedWorkingHours;
-  const [startTime, endTime] = workhrs.split(" - ");
+  const existingSchedule = await ShiftSchedule.findOne({
+    tenantId: saveTeacher.tenantId,
+    teacherId: saveTeacher.userId,
+    role: "TEACHER",
+  }).exec();
+  if (existingSchedule) {
+    return existingSchedule;
+  }
 
-  const createShift = await ShiftSchedule.create({
+  return ShiftSchedule.create({
+    tenantId: saveTeacher.tenantId,
     academicCoachId: null,
     teacherId: saveTeacher.userId,
     supervisorId: null,
@@ -395,15 +926,12 @@ async function createShiftSchedule(saveTeacher: any, updateData: any) {
     workhrs: updateData.preferedWorkingHours,
     startdate: startDate,
     enddate: endDate,
-    fromtime: startTime,
-    totime: endTime,
+    fromtime: shiftTimes.startTime,
+    totime: shiftTimes.endTime,
     createdDate: new Date(),
     createdBy: "Admin",
     lastUpdatedBy: "Admin",
   });
-
-  console.log("Shift schedule created:", createShift);
-  return createShift;
 }
 
 
@@ -700,3 +1228,93 @@ export const getTeacherListFemaleMale = async (params: GetAllTeachersRecordsPara
     genderBreakdownBySubject,
   };
 };
+const getZoomAccessToken = async (): Promise<string> => {
+  const credentials = Buffer.from(
+    `${config.zoomConfig.zoom_client_id}:${config.zoomConfig.zoom_client_secret}`
+  ).toString("base64");
+  const response = await axios.post<{ access_token: string }>(
+    `https://zoom.us/oauth/token?grant_type=account_credentials&account_id=${encodeURIComponent(config.zoomConfig.zoom_account_id)}`,
+    null,
+    {
+      headers: {
+        Authorization: `Basic ${credentials}`,
+      },
+    }
+  );
+
+  if (!response.data.access_token) {
+    throw new Error("Zoom OAuth response did not include an access token");
+  }
+
+  return response.data.access_token;
+};
+
+async function createZoomInterviewMeeting({
+  candidateFirstName,
+  interviewDate,
+  interviewTime,
+  timeZone,
+}: {
+  candidateFirstName: string;
+  interviewDate: Date;
+  interviewTime: string;
+  timeZone: string;
+}): Promise<string> {
+  const accessToken = await getZoomAccessToken();
+  const response = await axios.post<{ join_url?: string }>(
+    "https://api.zoom.us/v2/users/me/meetings",
+    {
+      topic: `Interview with ${candidateFirstName}`,
+      type: 2,
+      start_time: `${interviewDate.toISOString().slice(0, 10)}T${interviewTime}:00`,
+      duration: 60,
+      timezone: timeZone,
+      settings: {
+        join_before_host: true,
+        participant_video: true,
+      },
+    },
+    {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+    }
+  );
+
+  if (!response.data.join_url) {
+    throw new Error("Zoom meeting response did not include a join URL");
+  }
+
+  return response.data.join_url;
+}
+
+const createInterviewMeeting = async ({
+  candidateFirstName,
+  interviewDate,
+  interviewTime,
+  timeZone,
+  interviewPlatform,
+}: {
+  candidateFirstName: string;
+  interviewDate: Date;
+  interviewTime: string;
+  timeZone: string;
+  interviewPlatform: RecruitmentInterviewPlatform;
+}): Promise<string> => {
+  switch (interviewPlatform) {
+    case RecruitmentInterviewPlatform.GOOGLE_MEET:
+      console.info("[InterviewSchedule] Google Meet selected; using browser meeting shortcut");
+      return GOOGLE_MEET_BROWSER_SHORTCUT;
+    case RecruitmentInterviewPlatform.ZOOM:
+      return createZoomInterviewMeeting({
+        candidateFirstName,
+        interviewDate,
+        interviewTime,
+        timeZone,
+      });
+    default:
+      throw new Error(`Unsupported interview platform: ${String(interviewPlatform)}`);
+  }
+};
+

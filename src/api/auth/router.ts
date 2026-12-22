@@ -84,6 +84,18 @@ const register = async (server: Server): Promise<void> => {
             tags: ["api", "alstudents"],
            },
         },
+        {
+          method: "POST",
+          path: "/teacher/availabletime/book",
+          options: {
+            handler: handler.bookTeacherAvailableTime,
+            description: "Reserve an available teacher time slot",
+            tags: ["api", "alstudents"],
+            auth: {
+              strategies: ["jwt"],
+            },
+          },
+        },
 
     
   ];
