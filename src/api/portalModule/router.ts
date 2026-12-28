@@ -24,11 +24,9 @@ import { tenantPortalConfigMessages } from "../../config/messages";
 //   PATCH  /modules/{parentModuleId}/features/{featureId}/enable            enable/disable a feature directly under a parent module
 //   GET    /features/card                                                   feature dashboard card counts/trends
 //
-// Tenant (Custom) - tenantPortalConfig collection. The config document must
-// already exist (seeded with a Default snapshot at subscription time); these
-// routes only add/update a Custom entry inside that existing document, or
-// enable/disable an existing Default or Custom entry - they never create a
-// second config document.
+// Tenant (Custom) - tenantPortalConfig collection. Default configs are seeded
+// with a snapshot at subscription time. Missing config documents for existing
+// Custom portals are created on demand with an empty module list.
 //   GET    /modules/tenant/config                                           list a tenant's portals with their modules/features
 //   GET    /modules/tenant/configs                                          list tenant configs across tenants/portals (paginated)
 //   GET    /modules/tenant/config/{tenantId}                                plan details + payable amount of the tenant

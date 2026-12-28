@@ -794,12 +794,51 @@ const findConfigForTenantPortal = async (
     deletedAt: null,
   }));
 
+const ensureCustomTenantPortalConfig = async (
+  tenantPortal: Pick<
+    ITenantPortal,
+    "_id" | "tenantId" | "portalId" | "portalType" | "createdBy"
+  >
+): Promise<ITenantPortalConfig | null> => {
+  if (tenantPortal.portalType !== PortalType.CUSTOM) {
+    return null;
+  }
+
+  const existing = await findConfigForTenantPortal(tenantPortal);
+
+  if (existing) {
+    return existing;
+  }
+
+  return TenantPortalConfig.findOneAndUpdate(
+    {
+      tenantId: tenantPortal.tenantId,
+      portalId: tenantPortal.portalId,
+      deletedAt: null,
+    },
+    {
+      $setOnInsert: {
+        tenantId: tenantPortal.tenantId,
+        portalId: tenantPortal.portalId,
+        tenantPortalId: tenantPortal._id,
+        modules: [],
+        createdBy: tenantPortal.createdBy,
+        deletedAt: null,
+      },
+    },
+    { new: true, upsert: true }
+  );
+};
+
 const findActiveConfig = async (
   tenantId: string,
   portalId: string
 ): Promise<ITenantPortalConfig> => {
   const portal = await findTenantPortal(tenantId, portalId);
-  const config = portal ? await findConfigForTenantPortal(portal) : null;
+  const config = portal
+    ? (await findConfigForTenantPortal(portal)) ??
+      (await ensureCustomTenantPortalConfig(portal))
+    : null;
 
   if (!config) {
     return throwError(tenantPortalConfigMessages.TENANT_CONFIG_NOT_FOUND, 404);
@@ -1413,7 +1452,14 @@ export const getTenantConfig = async (
         portalId: mongoose.Types.ObjectId;
         portalCode: string;
         createdBy: string;
+        portalType: PortalType;
       }[]>();
+
+  await Promise.all(
+    tenantPortals
+      .filter((portal) => portal.portalType === PortalType.CUSTOM)
+      .map((portal) => ensureCustomTenantPortalConfig(portal))
+  );
 
   const globalModules = tenantPortals.length
     ? await PortalModule.find({ deletedAt: null })
