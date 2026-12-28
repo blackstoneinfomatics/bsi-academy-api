@@ -2220,6 +2220,10 @@ export interface ILeaveRequestCreate {
   approvedDays: number;
   approvedId?: string;
   approvedName?: string;
+  approvedAt?: Date;
+  rejectedId?: string;
+  rejectedName?: string;
+  rejectedAt?: Date;
   reason: string;
   updatedLeave?: string;
   sickLeaveCount: number;
@@ -2247,6 +2251,10 @@ export interface ILeaveRequest extends Document {
   approvedDays: number;
   approvedId?: string;
   approvedName?: string;
+  approvedAt?: Date;
+  rejectedId?: string;
+  rejectedName?: string;
+  rejectedAt?: Date;
   reason: string;
   updatedLeave?: string;
   sickLeaveCount: number;
@@ -2272,6 +2280,10 @@ export interface IleaveSummary {
   remainingLeaves: string;
   approvedId?: string;
   approvedName?: string;
+  approvedAt?: Date;
+  rejectedId?: string;
+  rejectedName?: string;
+  rejectedAt?: Date;
   reason: string;
   updatedLeave?: string;
   status?: string;
@@ -2298,6 +2310,10 @@ export interface IleaveSummary extends Document {
   remainingLeaves: string;
   approvedId?: string;
   approvedName?: string;
+  approvedAt?: Date;
+  rejectedId?: string;
+  rejectedName?: string;
+  rejectedAt?: Date;
   reason: string;
   updatedLeave?: string;
   status?: string;

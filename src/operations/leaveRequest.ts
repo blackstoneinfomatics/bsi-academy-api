@@ -354,11 +354,23 @@ export const updateLeaveRequest = async (
     const approvedDays = Number(updates.approvedDays) || 0;
     const deductionDays = Number(updates.deductionDays) || 0;
     const resultingLeaveStatus = updates.leaveStatus ?? existingSummary.leaveStatus;
-    const approvalFields =
+    const decisionDate = new Date();
+    const decisionFields =
+      updates.leaveStatus !== existingSummary.leaveStatus &&
       resultingLeaveStatus === leave.APPROVED
-        ? { approvedId: actor.userId, approvedName: actor.userName }
-        : {};
-    const clearApprovalFields = resultingLeaveStatus !== leave.APPROVED;
+        ? {
+            approvedId: actor.userId,
+            approvedName: actor.userName,
+            approvedAt: decisionDate,
+          }
+        : updates.leaveStatus !== existingSummary.leaveStatus &&
+            resultingLeaveStatus === leave.REJECTED
+          ? {
+              rejectedId: actor.userId,
+              rejectedName: actor.userName,
+              rejectedAt: decisionDate,
+            }
+          : {};
 
     const {
       tenantId: _tenantId,
@@ -366,6 +378,10 @@ export const updateLeaveRequest = async (
       createdDate: _createdDate,
       approvedId: _approvedId,
       approvedName: _approvedName,
+      approvedAt: _approvedAt,
+      rejectedId: _rejectedId,
+      rejectedName: _rejectedName,
+      rejectedAt: _rejectedAt,
       ...businessUpdates
     } = updates;
 
@@ -377,17 +393,16 @@ export const updateLeaveRequest = async (
       tenantId: actor.tenantId,
       updatedBy: actor.userName,
       updatedDate: new Date(),
-      ...approvalFields,
+      ...decisionFields,
     };
-    const summaryUpdate = clearApprovalFields
-      ? { $set: updateFields, $unset: { approvedId: "", approvedName: "" } }
-      : { $set: updateFields };
-    await LeaveSummaryModel.findByIdAndUpdate(existingSummary._id, summaryUpdate);
+    await LeaveSummaryModel.findByIdAndUpdate(existingSummary._id, {
+      $set: updateFields,
+    });
 
-    // Step 3: Find matching LeaveRequest by employeeId + leaveType
+    // Step 3: Find matching LeaveRequest by requestId
     const matchingLeaveRequest = await LeaveRequestModel.findOne({
-      employeeId: existingSummary.employeeId,
-      leaveType: existingSummary.leaveType,
+      requestId: existingSummary.requestId,
+      tenantId: existingSummary.tenantId,
     }).exec();
 
     if (!matchingLeaveRequest) return { error: "Matching leave request not found" };
@@ -395,15 +410,7 @@ export const updateLeaveRequest = async (
     // Step 4: Update the LeaveRequest document
     const updatedLeave = await LeaveRequestModel.findByIdAndUpdate(
       matchingLeaveRequest._id,
-      clearApprovalFields
-        ? {
-            $set: {
-              ...updateFields,
-              ...approvalFields,
-            },
-            $unset: { approvedId: "", approvedName: "" },
-          }
-        : { $set: updateFields },
+      { $set: updateFields },
       { new: true }
     ).exec();
 
