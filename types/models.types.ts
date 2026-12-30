@@ -165,16 +165,32 @@ export interface IStudentCreate {
   email: string;
   gender: string;
   phoneNumber: number;
+  whatsappNumber: number;
+  qualification: string;
+  professionalStatus: string;
+  degree: string;
+  specialization: string;
+  institutionName: string;
+  ExpGraduationYear: number;
+  YearOfCompletion: number,
+  CompanyName: string,
+  Designation: string,
+  Industry: string,
+  TotalExperience: number,
+  trialClassMode: string;
+  trialClassSchedule: Date;
+  availableFromTime: string;
+  availableToTime: string;
   city?: string;
   country: string;
   countryCode: string;
-  learningInterest: LearningInterest;
+  learningInterest: string;
   numberOfStudents: NumberOfStudents;
-  preferredTeacher: PreferredTeacher;
+  preferredTeacher: string;
   preferredFromTime: string;
   preferredToTime: string;
   timeZone: string;
-  referralSource: ReferalResource;
+  referralSource: string;
   startDate: Date;
   evaluationStatus: EvaluationStatus;
   refernceId?: string;

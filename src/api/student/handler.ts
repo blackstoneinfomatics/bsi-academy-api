@@ -3,7 +3,7 @@ import { ResponseToolkit, Request } from "@hapi/hapi";
 import { z } from "zod";
 import { zodStudentSchema } from "../../models/student";
 import { createStudent, getAllStudentsRecords,getAllStudentVisitor,getStudentRecordById, StudentFilter } from "../../operations/student";
-import { EvaluationStatus ,NumberOfStudents } from "../../shared/enum";  
+import { EvaluationStatus } from "../../shared/enum";  
 import {  studentMessages } from "../../config/messages"
 import { notFound } from "@hapi/boom";
 import { isNil } from "lodash";
@@ -21,6 +21,22 @@ const createInputValidation = z.object({
     email: true,
     gender:true,
     phoneNumber: true,
+    whatsappNumber: true,
+    qualification: true,
+    professionalStatus: true,
+    degree: true,
+    specialization: true,
+    institutionName: true,
+    ExpGraduationYear: true,
+    YearOfCompletion: true,
+    CompanyName: true,
+    Designation: true,
+    Industry: true,
+    TotalExperience: true,
+    trialClassMode: true,
+    trialClassSchedule: true,
+    availableFromTime: true,
+    availableToTime: true,
     city: true,
     country: true,
     countryCode: true,
@@ -74,6 +90,22 @@ export default {
   email: payload.email,
   gender: payload.gender,
   phoneNumber: payload.phoneNumber,
+  whatsappNumber: payload.whatsappNumber,
+  qualification: payload.qualification,
+  professionalStatus: payload.professionalStatus.toUpperCase(),
+  degree: payload.degree,
+  specialization: payload.specialization,
+  institutionName: payload.institutionName,
+  ExpGraduationYear: payload.ExpGraduationYear,
+  YearOfCompletion: payload.YearOfCompletion,
+  CompanyName: payload.CompanyName,
+  Designation: payload.Designation,
+  Industry: payload.Industry,
+  TotalExperience: payload.TotalExperience,
+  trialClassMode: payload.trialClassMode,
+  trialClassSchedule: payload.trialClassSchedule,
+  availableFromTime: payload.availableFromTime,
+  availableToTime: payload.availableToTime,
   city: payload.city,
   country: payload.country,
   countryCode: payload.countryCode,
@@ -88,7 +120,7 @@ export default {
   evaluationStatus: payload.evaluationStatus ?? EvaluationStatus.PENDING, // Use a valid EvaluationStatus value
   refernceId: payload.refernceId ?? " ",
   referredBy:payload.referredBy ?? " ",
-  status: payload.status ?? "defaultStatus", // Provide a default value for status
+  status: payload.status ?? "defaultStatus",
   createdDate: new Date(),
   createdBy: payload.createdBy,
   lastUpdatedBy: payload.lastUpdatedBy

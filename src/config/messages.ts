@@ -210,6 +210,11 @@ export const evaluationStatus: Record<string, any> = Object.freeze({
   INPROGRESS: "INPROGRESS",
   COMPLETED: "COMPLETED",
 });
+export const professionalStatus: Record<string, any> = Object.freeze({
+  STUDENT: "STUDENT",
+  FRESHER: "FRESHER",
+  WORKING: "WORKING",
+});
 
 export const role: Record<string, string> = Object.freeze({
   ACADEMICCOACH: "ACADEMICCOACH",

@@ -4,7 +4,7 @@ import { IStudents } from "../../types/models.types";
 
 import CustomEnumerator, { NumberOfStudents } from "../shared/enum";
 import { z } from "zod";
-import { appStatus,appRegexPatterns, commonMessages, evaluationStatus, learningInterest, numberOfStudents,preferredTeacher, referenceSource } from "../config/messages";
+import { appStatus,appRegexPatterns, commonMessages, evaluationStatus, learningInterest, numberOfStudents,preferredTeacher, referenceSource, professionalStatus } from "../config/messages";
 
 const studentSchema = new Schema<IStudents>(
   {
@@ -76,7 +76,6 @@ const studentSchema = new Schema<IStudents>(
     },
     learningInterest: {
       type: String,
-      enum: Object.values(CustomEnumerator.LearningInterest),
       required: true
     },
     numberOfStudents: {
@@ -85,7 +84,6 @@ const studentSchema = new Schema<IStudents>(
     },
     preferredTeacher:{
       type: String,
-      enum: Object.values(CustomEnumerator.PreferredTeacher),
       required: true
     },
     preferredFromTime:{
@@ -102,7 +100,6 @@ const studentSchema = new Schema<IStudents>(
     },
     referralSource:{
       type: String,
-      enum: Object.values(CustomEnumerator.ReferralSource),
       required: true
     },
     startDate:{
@@ -161,23 +158,39 @@ export const zodStudentSchema = z.object({
   email: z.string().email(),
   gender: z.string(),
   phoneNumber: z.number().min(10),
+  whatsappNumber: z.number().min(10),
+  qualification: z.string(),
+  professionalStatus:z.enum([professionalStatus.STUDENT, professionalStatus.FRESHER, professionalStatus.WORKING]),
+  degree: z.string(),
+  specialization: z.string(),
+  institutionName: z.string(),
+  ExpGraduationYear: z.number(),
+  YearOfCompletion: z.number(),
+  CompanyName: z.string(),
+  Designation: z.string(),
+  Industry: z.string(),
+  TotalExperience: z.number(),
+  trialClassMode: z.string(),
+  trialClassSchedule: z.coerce.date(),
+  availableFromTime: z.string(),
+  availableToTime: z.string(),
   city: z.string().optional(),
   country: z.string().min(3),
   countryCode: z.string().min(1),
-  learningInterest: z.enum([learningInterest.QURAN, learningInterest.ISLAMIC, learningInterest.ARABIC]),
+  learningInterest: z.string(),
   numberOfStudents: z.nativeEnum(NumberOfStudents).default(NumberOfStudents.ONE),
-  preferredTeacher: z.enum([preferredTeacher.TEACHER_1, preferredTeacher.TEACHER_2, preferredTeacher.TEACHER_3]),
+  preferredTeacher: z.string(),
  preferredFromTime: z.string().regex(/^([01][0-9]|2[0-3]):[0-5][0-9]$/, "Time must be in 24-hour format HH:MM"),
-preferredToTime: z.string().regex(/^([01][0-9]|2[0-3]):[0-5][0-9]$/, "Time must be in 24-hour format HH:MM"),
+ preferredToTime: z.string().regex(/^([01][0-9]|2[0-3]):[0-5][0-9]$/, "Time must be in 24-hour format HH:MM"),
  timeZone: z.string().min(1),
-  referralSource: z.enum([referenceSource.FRIEND, referenceSource.SOCIALMEDIA, referenceSource.EMAIL, referenceSource.GOOGLE, referenceSource.OTHER]),
+  referralSource: z.string(),
   startDate: z.string().refine((val) => !isNaN(Date.parse(val)), {
     message: commonMessages.INVALID_DATE_FORMAT,
   }).transform((val) => new Date(val)).optional(),
   evaluationStatus: z.enum([evaluationStatus.PENDING, evaluationStatus.INPROGRESS, evaluationStatus.COMPLETED]),
   refernceId: z.string().optional(),
   referredBy:z.string().optional(),
-  status: z.enum([appStatus.ACTIVE, appStatus.IN_ACTIVE, appStatus.DELETED]),
+  status: z.enum([appStatus.ACTIVE, appStatus.IN_ACTIVE]),
   createdDate: z.string().refine((val) => !isNaN(Date.parse(val)), {
     message: commonMessages.INVALID_DATE_FORMAT,
   }).transform((val) => new Date(val)).optional(),

@@ -1,6 +1,6 @@
 import { IStudentCreate, IStudents } from "../../types/models.types";
 import StudentModel from "../models/student";
-import { commonMessages, studentMessages } from "../config/messages";
+import { appStatus, commonMessages, studentMessages } from "../config/messages";
 import { badRequest } from "@hapi/boom";
 import { isNil } from "lodash";
 import EmailTemplate from "../models/emailTemplate";
@@ -14,7 +14,7 @@ import AppLogger from "../helpers/logging";
 import { Types } from "mongoose";
 import { sendNotification } from "./notification";
 import UserModel from "../models/users";
-import { generateRollNo } from "./rollcounter";
+import { generateRollNo, generateTrialId } from "./rollcounter";
 import users from "../models/users";
 
 
@@ -36,44 +36,102 @@ export interface StudentFilter {
  * Creates a new user.
  *
  * @param {IStudentCreate} payload - The data of the user to be created.
- * @returns {Promise<Omit<IUser, 'password'>>} - A promise that resolves to the created user document.
+ * @returns {Promise<IStudents | { error: unknown }>} - A promise that resolves to the created user document or an error.
  */
 export const createStudent = async (
     payload: IStudentCreate
-): Promise<IStudents | { error: any }> => {
+): Promise<IStudents | { error: unknown }> => {
+    console.info("[CreateStudent] Step 1: validating evaluation start date");
     const newUser = new StudentModel(payload);
     if (newUser.startDate?.toDateString() === new Date().toDateString()) {
+        console.error("[CreateStudent] Evaluation date cannot be today");
         return {
             error: badRequest('Evaluation class is not allowed to current date. Select another date'),
         };
     }
- //rollNo
-     const rollNo = await generateRollNo('ALFST', 3);
 
-    const academicCoach = await UserModel.findOne({
-      userId : payload.academicCoach.academicCoachId 
+    console.info("[CreateStudent] Step 2: finding active academic coach", {
+      academicCoachId: payload.academicCoach.academicCoachId,
     });
+    const academicCoach = await UserModel.findOne({
+      userId: payload.academicCoach.academicCoachId,
+      status: appStatus.ACTIVE,
+    });
+    if (!academicCoach?.userId) {
+      console.error("[CreateStudent] Active academic coach not found", {
+        academicCoachId: payload.academicCoach.academicCoachId,
+      });
+      throw badRequest("Active academic coach not found for the provided userId");
+    }
 
-      console.log("academicCoach>>>>", academicCoach);
-      newUser.studentId = rollNo;
+    console.info("[CreateStudent] Step 3: finding active tenant admin", {
+      tenantId: payload.tenantId,
+    });
+    const admin = await users.findOne({
+      tenantId: payload.tenantId,
+      role: "ADMIN",
+      status: appStatus.ACTIVE,
+    });
+    if (!admin) {
+      console.error("[CreateStudent] Active tenant admin not found", {
+        tenantId: payload.tenantId,
+      });
+      throw badRequest("Active tenant admin not found");
+    }
+
+    console.info("[CreateStudent] Step 4: generating student trial ID");
+    const trialId = await generateTrialId('TRIAL', 3)
+    //  const rollNo = await generateRollNo('ALFST', 3);
+
+    newUser.studentId = trialId;
     newUser.academicCoach = {
-        academicCoachId: academicCoach?._id ? String(academicCoach._id) : " ", // Provide a default value if undefined
-        name: academicCoach?.userName || " ",                       // Provide a default value if undefined
-        role: academicCoach?.role[0] || " ", // Provide a default value if undefined
-        email: academicCoach?.email || " " // Provide a default value if undefined
+        academicCoachId: academicCoach.userId,
+        name: academicCoach.userName,
+        role: academicCoach.role[0] || " ",
+        email: academicCoach.email
     };
-    const savedUser = await newUser.save(); 
-          const admin = await users.find({role: "ADMIN" , status: "ACTIVE" }).exec();
+    console.info("[CreateStudent] Step 5: saving student", { studentId: trialId });
+    const savedUser = await newUser.save();
+    console.info("[CreateStudent] Student saved", { studentId: savedUser.studentId });
+
+    console.info("[CreateStudent] Step 6: loading welcome email template");
+    const emailTemplate = await EmailTemplate.findOne({
+      templateKey: "welcome_email",
+    }).exec();
+    if (!emailTemplate) {
+      console.error("[CreateStudent] Welcome email template not found");
+      throw new Error("Welcome email template not found");
+    }
+
+    const emailTo = [
+      { email: savedUser.email },
+      { email: academicCoach.email },
+    ];
+    const subject = "Welcome To Blackstone Infomatics";
+    const htmlPart = emailTemplate.templateContent.replace(
+      /<username>/g,
+      `${payload.firstName} ${payload.lastName}`
+    );
+    console.info("[CreateStudent] Step 7: sending welcome email", {
+      recipientCount: emailTo.length,
+    });
+    const emailResult = await sendEmailClient(emailTo, subject, htmlPart);
+    if (!emailResult) {
+      console.error("[CreateStudent] Welcome email provider did not confirm sending");
+      throw new Error("Welcome email could not be sent");
+    }
+    console.info("[CreateStudent] Welcome email sent");
     
+    console.info("[CreateStudent] Step 8: sending student notification");
     await sendNotification({
       messages: `${savedUser.firstName}! has been joined in our academic team !.`,
       senderId: String(savedUser._id),
       senderName: savedUser.firstName,
       senderEmail: savedUser.email,
       isRead : false,
-      receiverId: [savedUser.academicCoach.academicCoachId.toString(), String(admin[0]?._id)],
-      receiverName: [savedUser.academicCoach.name,"Admin"],
-      receiverEmail: [savedUser.academicCoach.email,"rahul.blackstoneinfomatics@gmail.com"],
+      receiverId: [academicCoach.userId, admin.userId],
+      receiverName: [academicCoach.userName, admin.userName],
+      receiverEmail: [academicCoach.email, admin.email],
     
       notificationType: "STUDENT_NOTIFICATION",
       notificationStatus: "Unseen",
@@ -81,140 +139,12 @@ export const createStudent = async (
       createdBy: "system",
       updatedBy: "system",
     });
-  
-    const emailTemplate = await EmailTemplate.findOne({
-        templateKey: 'welcome_email',
-    }).exec();
-    if(emailTemplate){
-        const emailTo = [
-            { email: payload.email }
-        ];
-        const subject = "Welcome To Blackstone Infomatics";
-        const htmlPart = emailTemplate.templateContent.replace('<username>', payload.firstName + ' ' + payload.lastName);
-        //const htmlPart = "<html><body><p>Hello World</p></body></html>";
-        sendEmailClient(emailTo, subject,htmlPart);
-    }
+    console.info("[CreateStudent] Student notification sent");
 
-    const meetingDetails = await zoomMeetingInvite(savedUser);
-    const zoomMailTemplate = await EmailTemplate.findOne({
-      templateKey: 'evaluation',
-  }).exec();
-   
-        const course = await Course.findOne({
-          courseName: payload.learningInterest,
-        });
-        const CreatemeetingDetails = await MeetingSchedule.create(
-          {
-            academicCoach: {
-            academicCoachId: savedUser?.academicCoach.academicCoachId,
-            name: savedUser?.academicCoach.name,
-            role: savedUser?.academicCoach.role,
-            email:savedUser?.academicCoach.email
-            },
-          teacher: {
-            teacherId: null,
-            name: null,
-            email: null,
-          },
-          student: {
-            studentId: savedUser._id,
-            name: savedUser.firstName + ' ' + savedUser.lastName,
-            email: savedUser.email
-
-          },
-          subject: "Student Evaluation",
-          meetingLocation: 'Zoom',
-          course: {
-            courseId: course?._id,
-            courseName: course?.courseName,
-          },
-          classType: 'Evaluation',
-          meetingType: 'Online',
-          meetingLink: meetingDetails.join_url,
-          isScheduledMeeting: true,
-          scheduledStartDate: savedUser.startDate,
-          scheduledEndDate: savedUser.startDate,
-          scheduledFrom: savedUser.preferredFromTime,
-          scheduledTo: savedUser.preferredToTime,
-          timeZone: savedUser.timeZone,
-          description: 'Test Description',
-          meetingStatus: 'Scheduled',
-          studentResponse: 'Pending',
-          status: 'Active',
-          createdDate: new Date(),
-          createdBy: savedUser.firstName + ' ' + savedUser.lastName,
-          lastUpdatedDate: new Date(),
-          lastUpdatedBy: savedUser.firstName + ' ' + savedUser.lastName,
-    });
-
-    const subject = 'Evaluation Zoom Meeting';
-    const htmlPart = zoomMailTemplate?.templateContent.replace('<username>', payload.firstName + ' ' + payload.lastName).replace('<date>', payload.startDate.toDateString()).replace('<meetingtime>', payload.preferredFromTime).replace('<zoomlink>', CreatemeetingDetails.meetingLink);
-    const emailTo = [
-      { email: payload.email }, { email: savedUser.academicCoach.email }
-  ];
-
-  
-    if(htmlPart){
-       sendEmailClient(emailTo, subject,htmlPart);
-    }
-    const userObject = savedUser.toObject();
-    await CreatemeetingDetails.save();
-    return userObject;
+    return savedUser;
 };
 
 
-async function zoomMeetingInvite(savedUser: IStudents) {
-    const token = await getZoomAccessToken();
-    const response = await axios.post(
-      'https://api.zoom.us/v2/users/me/meetings',
-      {
-        topic: 'Evaluation Meeting',
-        type: 2,
-        start_time: savedUser.preferredFromTime, // Start in 10 minutes
-        duration: 60,
-        timezone: 'Asia/Kolkata',
-        settings: {
-          join_before_host: true,
-          participant_video: true,
-        },
-      },
-      {
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-        },
-      }
-    );
-  console.log("response.data.join_url>>", response.data.join_url);
-  console.log("response.data.start_url>>", response.data.start_url);
-    return {
-      join_url: response.data.join_url,
-      start_url: response.data.start_url,
-    };
-}
-
-async function getZoomAccessToken() {
-    let accessToken: any = null;
-    if (accessToken) return accessToken; // Use cached token if available
-    const clientId = config.zoomConfig.zoom_client_id;
-    const clientSecret = config.zoomConfig.zoom_client_secret;
-    const auth = Buffer.from(`${clientId}:${clientSecret}`).toString('base64');
-    const response = await axios.post(
-      `https://zoom.us/oauth/token?grant_type=account_credentials&account_id=${process.env.ZOOM_ACCOUNT_ID}`,
-      {},
-      {
-        headers: {
-          Authorization: `Basic ${auth}`,
-        },
-      }
-    );
-    accessToken = response.data.access_token;
-  console.log(">>>>",accessToken);
-    // Token is valid for 1 hour, so you may want to set up caching accordingly
-    setTimeout(() => { accessToken = null; }, response.data.expires_in * 1000);
-  
-    return accessToken;
-}
 
 
 
