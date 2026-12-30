@@ -14,12 +14,12 @@ const studentSchema = new Schema<IStudents>(
     },
     studentId: {
       type: String,
-      required: true,
+      required: false,
     },
     trialId: {
       type: String,
-      required: false,
-      index: true,
+      required: true,
+      unique: true,
     },
     firstName: {
       type: String,
@@ -67,9 +67,17 @@ const studentSchema = new Schema<IStudents>(
       required: true,
       minlength: 10
     },
+    whatsappNumber: {
+      type: Number,
+      required: false,
+    },
     city:{
       type: String,
       required: false
+    },
+    state: {
+      type: String,
+      required: false,
     },
     country: {
       type: String,
@@ -78,6 +86,66 @@ const studentSchema = new Schema<IStudents>(
     countryCode: {
       type: String,
       required: true
+    },
+    qualification: {
+      type: String,
+      required: true,
+    },
+    professionalStatus: {
+      type: String,
+      required: true,
+    },
+    degree: {
+      type: String,
+      required: true,
+    },
+    specialization: {
+      type: String,
+      required: false,
+    },
+    institutionName: {
+      type: String,
+      required: false,
+    },
+    ExpGraduationYear: {
+      type: Number,
+      required: true,
+    },
+    YearOfCompletion: {
+      type: Number,
+      required: true,
+    },
+    CompanyName: {
+      type: String,
+      required: false,
+    },
+    Designation: {
+      type: String,
+      required: false,
+    },
+    Industry: {
+      type: String,
+      required: false,
+    },
+    TotalExperience: {
+      type: Number,
+      required: true,
+    },
+    trialClassMode: {
+      type: String,
+      required: true,
+    },
+    trialClassSchedule: {
+      type: Date,
+      required: true,
+    },
+    availableFromTime: {
+      type: String,
+      required: true,
+    },
+    availableToTime: {
+      type: String,
+      required: true,
     },
     learningInterest: {
       type: String,
@@ -89,15 +157,15 @@ const studentSchema = new Schema<IStudents>(
     },
     preferredTeacher:{
       type: String,
-      required: true
+      required: false
     },
     preferredFromTime:{
       type: String,
-      required: true
+      required: false
     },
     preferredToTime:{
       type: String,
-      required: true
+      required: false
     },
     timeZone:{
       type: String,
@@ -105,7 +173,7 @@ const studentSchema = new Schema<IStudents>(
     },
     referralSource:{
       type: String,
-      required: true
+      required: false
     },
     startDate:{
       type: Date,
@@ -114,7 +182,7 @@ const studentSchema = new Schema<IStudents>(
     evaluationStatus:{
       type: String,
       enum: Object.values(CustomEnumerator.EvaluationStatus),
-      required: true
+      required: false
     },
     refernceId: {
       type: String,
@@ -164,7 +232,7 @@ export const zodStudentSchema = z.object({
   email: z.string().email(),
   gender: z.string(),
   phoneNumber: z.number().min(10),
-  whatsappNumber: z.number().min(10),
+  whatsappNumber: z.number().min(10).nullable().optional(),
   qualification: z.string(),
   professionalStatus:z.enum([professionalStatus.STUDENT, professionalStatus.FRESHER, professionalStatus.WORKING]),
   degree: z.string(),
@@ -181,19 +249,20 @@ export const zodStudentSchema = z.object({
   availableFromTime: z.string(),
   availableToTime: z.string(),
   city: z.string().optional(),
+  state: z.string().optional(),
   country: z.string().min(3),
   countryCode: z.string().min(1),
   learningInterest: z.string(),
   numberOfStudents: z.nativeEnum(NumberOfStudents).default(NumberOfStudents.ONE),
-  preferredTeacher: z.string(),
- preferredFromTime: z.string().regex(/^([01][0-9]|2[0-3]):[0-5][0-9]$/, "Time must be in 24-hour format HH:MM"),
- preferredToTime: z.string().regex(/^([01][0-9]|2[0-3]):[0-5][0-9]$/, "Time must be in 24-hour format HH:MM"),
+ preferredTeacher: z.string().optional(),
+ preferredFromTime: z.string().regex(/^([01][0-9]|2[0-3]):[0-5][0-9]$/, "Time must be in 24-hour format HH:MM").optional(),
+ preferredToTime: z.string().regex(/^([01][0-9]|2[0-3]):[0-5][0-9]$/, "Time must be in 24-hour format HH:MM").optional(),
  timeZone: z.string().min(1),
-  referralSource: z.string(),
+ referralSource: z.string().optional(),
   startDate: z.string().refine((val) => !isNaN(Date.parse(val)), {
     message: commonMessages.INVALID_DATE_FORMAT,
   }).transform((val) => new Date(val)).optional(),
-  evaluationStatus: z.enum([evaluationStatus.PENDING, evaluationStatus.INPROGRESS, evaluationStatus.COMPLETED]),
+  evaluationStatus: z.enum([evaluationStatus.PENDING, evaluationStatus.INPROGRESS, evaluationStatus.COMPLETED]).optional(),
   refernceId: z.string().optional(),
   referredBy:z.string().optional(),
   status: z.enum([appStatus.ACTIVE, appStatus.IN_ACTIVE]),

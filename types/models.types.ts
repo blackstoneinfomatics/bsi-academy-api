@@ -120,7 +120,7 @@ export interface IUserCreate {
 export interface IStudents extends Document {
   tenantId: string;
   studentId: string;
-  trialId?: string;
+  trialId: string;
   firstName: string;
   lastName: string;
   academicCoach: {
@@ -133,18 +133,35 @@ export interface IStudents extends Document {
   email: string;
   gender: string;
   phoneNumber: number;
+  whatsappNumber?: number | null;
   city?: string;
+  state?: string;
   country: string;
   countryCode: string;
+  qualification: string;
+  professionalStatus: string;
+  degree: string;
+  specialization?: string;
+  institutionName?: string;
+  ExpGraduationYear: number;
+  YearOfCompletion: number;
+  CompanyName?: string;
+  Designation?: string;
+  Industry?: string;
+  TotalExperience: number;
+  trialClassMode: string;
+  trialClassSchedule: Date;
+  availableFromTime: string;
+  availableToTime: string;
   learningInterest: LearningInterest;
   numberOfStudents: NumberOfStudents;
-  preferredTeacher: PreferredTeacher;
-  preferredFromTime: string;
-  preferredToTime: string;
+  preferredTeacher?: PreferredTeacher;
+  preferredFromTime?: string;
+  preferredToTime?: string;
   timeZone: string;
-  referralSource: ReferalResource;
+  referralSource?: ReferalResource;
   startDate: Date;
-  evaluationStatus: EvaluationStatus;
+  evaluationStatus?: EvaluationStatus;
   refernceId?: string;
   referredBy?: string;
   status: Status;
@@ -156,6 +173,7 @@ export interface IStudents extends Document {
 
 export interface IStudentCreate {
   firstName: string;
+  trialId :string;
   tenantId: string;
   lastName: string;
   academicCoach: {
@@ -166,7 +184,7 @@ export interface IStudentCreate {
   email: string;
   gender: string;
   phoneNumber: number;
-  whatsappNumber: number;
+  whatsappNumber?: number | null;
   qualification: string;
   professionalStatus: string;
   degree: string;
@@ -183,17 +201,18 @@ export interface IStudentCreate {
   availableFromTime: string;
   availableToTime: string;
   city?: string;
+  state?: string;
   country: string;
   countryCode: string;
   learningInterest: string;
   numberOfStudents: NumberOfStudents;
-  preferredTeacher: string;
-  preferredFromTime: string;
-  preferredToTime: string;
+  preferredTeacher?: string;
+  preferredFromTime?: string;
+  preferredToTime?: string;
   timeZone: string;
-  referralSource: string;
+  referralSource?: string;
   startDate: Date;
-  evaluationStatus: EvaluationStatus;
+  evaluationStatus?: EvaluationStatus;
   refernceId?: string;
   referredBy?: string;
   status: Status;

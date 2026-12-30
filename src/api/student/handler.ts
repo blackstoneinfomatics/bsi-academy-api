@@ -3,12 +3,12 @@ import { ResponseToolkit, Request } from "@hapi/hapi";
 import { z } from "zod";
 import { zodStudentSchema } from "../../models/student";
 import { createStudent, getAllStudentsRecords,getAllStudentVisitor,getStudentRecordById, StudentFilter } from "../../operations/student";
-import { EvaluationStatus } from "../../shared/enum";  
 import {  studentMessages } from "../../config/messages"
 import { notFound } from "@hapi/boom";
 import { isNil } from "lodash";
 import { zodGetAllRecordsQuerySchema } from "../../shared/zod_schema_validation";
 import { academicDashboardCard, academicStudentList } from "../../kafka/producers/academicProducer";
+import { generateTrialId } from "../../operations/rollcounter";
 
 
 // Input Validation for Create a User
@@ -38,19 +38,13 @@ const createInputValidation = z.object({
     availableFromTime: true,
     availableToTime: true,
     city: true,
+    state: true,
     country: true,
     countryCode: true,
     learningInterest: true,
     numberOfStudents: true,
-    preferredTeacher: true,
-    preferredFromTime: true,
-    preferredToTime: true,
     timeZone: true,
-    referralSource: true,
     startDate: true,
-    evaluationStatus: true,
-    refernceId:true,
-    referredBy:true,
     status: true,
     createdBy: true,
     lastUpdatedBy: true,
@@ -61,7 +55,6 @@ const createInputValidation = z.object({
 // Input Validations for student list
 const getStudentsListInputValidation = z.object({
   query: zodGetAllRecordsQuerySchema.pick({
-    studentId:true,
     academicCoachId: true,
     searchText: true,
     sortBy: true,
@@ -80,9 +73,12 @@ export default {
     const { payload } = createInputValidation.parse({
       payload: req.payload,
     });
+    const trialId = await generateTrialId('TRIAL', 3)
+
     const result = await createStudent({     
   tenantId: payload.tenantId,
   firstName: payload.firstName,
+  trialId,
   lastName: payload.lastName,
   academicCoach: {
     academicCoachId: payload.academicCoach.academicCoachId
@@ -107,19 +103,13 @@ export default {
   availableFromTime: payload.availableFromTime,
   availableToTime: payload.availableToTime,
   city: payload.city,
+  state: payload.state,
   country: payload.country,
   countryCode: payload.countryCode,
   learningInterest: payload.learningInterest ?? "defaultLearningInterest" ,
   numberOfStudents: Number(payload.numberOfStudents),
-  preferredTeacher: payload.preferredTeacher ?? "defaultPreferredTeacher", 
-  preferredFromTime: payload.preferredFromTime,
-  preferredToTime: payload.preferredToTime,
   timeZone: payload.timeZone,
-  referralSource: payload.referralSource ?? "defaultReferralSource", 
   startDate: payload.startDate ?? new Date(), // Provide a default value for startDate
-  evaluationStatus: payload.evaluationStatus ?? EvaluationStatus.PENDING, // Use a valid EvaluationStatus value
-  refernceId: payload.refernceId ?? " ",
-  referredBy:payload.referredBy ?? " ",
   status: payload.status ?? "defaultStatus",
   createdDate: new Date(),
   createdBy: payload.createdBy,
@@ -145,7 +135,6 @@ async getAllStudents(req: Request, h: ResponseToolkit) {
 },
 
 
-  // Retrieve student details by studentId
 async getStudentRecordById(req: Request, h: ResponseToolkit) {
   const result = await getStudentRecordById(String(req.params.studentId));
 

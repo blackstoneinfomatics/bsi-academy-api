@@ -38,111 +38,131 @@ export interface StudentFilter {
  * @param {IStudentCreate} payload - The data of the user to be created.
  * @returns {Promise<IStudents | { error: unknown }>} - A promise that resolves to the created user document or an error.
  */
+
 export const createStudent = async (
-    payload: IStudentCreate
+  payload: IStudentCreate
 ): Promise<IStudents | { error: unknown }> => {
-    console.info("[CreateStudent] Step 1: validating evaluation start date");
-    const newUser = new StudentModel(payload);
-    if (newUser.startDate?.toDateString() === new Date().toDateString()) {
-        console.error("[CreateStudent] Evaluation date cannot be today");
-        return {
-            error: badRequest('Evaluation class is not allowed to current date. Select another date'),
-        };
-    }
 
-    console.info("[CreateStudent] Step 2: finding active academic coach", {
-      academicCoachId: payload.academicCoach.academicCoachId,
-    });
-    const academicCoach = await UserModel.findOne({
-      userId: payload.academicCoach.academicCoachId,
-      status: appStatus.ACTIVE,
-    });
-    if (!academicCoach?.userId) {
-      console.error("[CreateStudent] Active academic coach not found", {
-        academicCoachId: payload.academicCoach.academicCoachId,
-      });
-      throw badRequest("Active academic coach not found for the provided userId");
-    }
+  console.info("[CreateStudent] Step 1: Validating evaluation date");
 
-    console.info("[CreateStudent] Step 3: finding active tenant admin", {
-      tenantId: payload.tenantId,
-    });
-    const admin = await users.findOne({
-      tenantId: payload.tenantId,
-      role: "ADMIN",
-      status: appStatus.ACTIVE,
-    });
-    if (!admin) {
-      console.error("[CreateStudent] Active tenant admin not found", {
-        tenantId: payload.tenantId,
-      });
-      throw badRequest("Active tenant admin not found");
-    }
+  const newUser = new StudentModel({
+    ...payload,
+    trialId: payload.trialId,
+  });
 
-    console.info("[CreateStudent] Step 4: generating student trial ID");
-    const trialId = await generateTrialId('TRIAL', 3)
-    //  const rollNo = await generateRollNo('ALFST', 3);
-
-    newUser.studentId = trialId;
-    newUser.academicCoach = {
-        academicCoachId: academicCoach.userId,
-        name: academicCoach.userName,
-        role: academicCoach.role[0] || " ",
-        email: academicCoach.email
+  if (newUser.startDate?.toDateString() === new Date().toDateString()) {
+    return {
+      error: badRequest(
+        "Evaluation class is not allowed on the current date. Select another date."
+      ),
     };
-    console.info("[CreateStudent] Step 5: saving student", { studentId: trialId });
-    const savedUser = await newUser.save();
-    console.info("[CreateStudent] Student saved", { studentId: savedUser.studentId });
+  }
 
-    console.info("[CreateStudent] Step 6: loading welcome email template");
-    const emailTemplate = await EmailTemplate.findOne({
-      templateKey: "welcome_email",
-    }).exec();
-    if (!emailTemplate) {
-      console.error("[CreateStudent] Welcome email template not found");
-      throw new Error("Welcome email template not found");
-    }
+  console.info("[CreateStudent] Step 2: Finding active academic coach", {
+    academicCoachId: payload.academicCoach.academicCoachId,
+  });
 
-    const emailTo = [
-      { email: savedUser.email },
-      { email: academicCoach.email },
-    ];
-    const subject = "Welcome To Blackstone Infomatics";
-    const htmlPart = emailTemplate.templateContent.replace(
-      /<username>/g,
-      `${payload.firstName} ${payload.lastName}`
+  const academicCoach = await UserModel.findOne({
+    userId: payload.academicCoach.academicCoachId,
+    status: appStatus.ACTIVE,
+  });
+
+  if (!academicCoach?.userId) {
+    throw badRequest(
+      "Active academic coach not found for the provided userId"
     );
-    console.info("[CreateStudent] Step 7: sending welcome email", {
-      recipientCount: emailTo.length,
-    });
-    const emailResult = await sendEmailClient(emailTo, subject, htmlPart);
-    if (!emailResult) {
-      console.error("[CreateStudent] Welcome email provider did not confirm sending");
-      throw new Error("Welcome email could not be sent");
-    }
-    console.info("[CreateStudent] Welcome email sent");
-    
-    console.info("[CreateStudent] Step 8: sending student notification");
-    await sendNotification({
-      messages: `${savedUser.firstName}! has been joined in our academic team !.`,
-      senderId: String(savedUser._id),
-      senderName: savedUser.firstName,
-      senderEmail: savedUser.email,
-      isRead : false,
-      receiverId: [academicCoach.userId, admin.userId],
-      receiverName: [academicCoach.userName, admin.userName],
-      receiverEmail: [academicCoach.email, admin.email],
-    
-      notificationType: "STUDENT_NOTIFICATION",
-      notificationStatus: "Unseen",
-      status: "active",
-      createdBy: "system",
-      updatedBy: "system",
-    });
-    console.info("[CreateStudent] Student notification sent");
+  }
 
-    return savedUser;
+  console.info("[CreateStudent] Step 3: Finding active tenant admin", {
+    tenantId: payload.tenantId,
+  });
+
+  const admin = await users.findOne({
+    tenantId: payload.tenantId,
+    role: "ADMIN",
+    status: appStatus.ACTIVE,
+  });
+
+  if (!admin) {
+    throw badRequest("Active tenant admin not found");
+  }
+
+  console.info("[CreateStudent] Step 4: Assigning academic coach");
+
+  newUser.academicCoach = {
+    academicCoachId: academicCoach.userId,
+    name: academicCoach.userName,
+    role: academicCoach.role[0] || "",
+    email: academicCoach.email,
+  };
+
+  console.info("[CreateStudent] Step 5: Saving student");
+
+  const savedUser = await newUser.save();
+
+  console.info("[CreateStudent] Student saved successfully", {
+    trialId: savedUser.trialId,
+  });
+
+  console.info("[CreateStudent] Step 6: Loading welcome email template");
+
+  const emailTemplate = await EmailTemplate.findOne({
+    templateKey: "welcome_email",
+  }).exec();
+
+  if (!emailTemplate) {
+    throw new Error("Welcome email template not found");
+  }
+
+  const emailTo = [
+    { email: savedUser.email },
+    { email: academicCoach.email },
+  ];
+
+  const subject = "Welcome To Blackstone Infomatics";
+
+  const htmlPart = emailTemplate.templateContent.replace(
+    /<username>/g,
+    `${payload.firstName} ${payload.lastName}`
+  );
+
+  console.info("[CreateStudent] Step 7: Sending welcome email");
+
+  const emailResult = await sendEmailClient(
+    emailTo,
+    subject,
+    htmlPart
+  );
+
+  if (!emailResult) {
+    throw new Error("Welcome email could not be sent");
+  }
+
+  console.info("[CreateStudent] Welcome email sent successfully");
+
+  console.info("[CreateStudent] Step 8: Sending student notification");
+
+  await sendNotification({
+    messages: `${savedUser.firstName} has joined our academic team!`,
+    senderId: String(savedUser._id),
+    senderName: savedUser.firstName,
+    senderEmail: savedUser.email,
+    isRead: false,
+    receiverId: [academicCoach.userId, admin.userId],
+    receiverName: [academicCoach.userName, admin.userName],
+    receiverEmail: [academicCoach.email, admin.email],
+    notificationType: "STUDENT_NOTIFICATION",
+    notificationStatus: "Unseen",
+    status: "active",
+    createdBy: "system",
+    updatedBy: "system",
+  });
+
+  console.info("[CreateStudent] Student notification sent successfully");
+
+  return savedUser;
 };
+
 
 
 

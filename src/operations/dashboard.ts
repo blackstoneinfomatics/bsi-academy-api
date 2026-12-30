@@ -73,7 +73,10 @@ export const dashboardWidgetCounts = async (
     {
       $match: {
        "academicCoach.academicCoachId": academicId,
-        "evaluationStatus": "PENDING",
+        $or: [
+          { evaluationStatus: "PENDING" },
+          { evaluationStatus: { $exists: false } },
+        ],
       },
     },
     {
@@ -109,7 +112,10 @@ export const dashboardWidgetCounts = async (
 
     StudentModel.countDocuments({
       "academicCoach.academicCoachId": academicId,
-      "evaluationStatus": "PENDING", // Changed to uppercase if that's how it's stored in DB
+      $or: [
+        { evaluationStatus: "PENDING" },
+        { evaluationStatus: { $exists: false } },
+      ],
     }).exec(),
 
     // Count active candidates
