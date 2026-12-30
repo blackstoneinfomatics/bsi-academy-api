@@ -8,7 +8,8 @@ export type StudentInterestStatus =
 export interface IStudentTrialFeedback {
   tenantId: string;
   trialId: string;
-  studentId: string;
+  studentRecordId: string;
+  studentId?: string;
   interestStatus: StudentInterestStatus;
   overallRating: number;
   feedbackComments: string;
@@ -19,7 +20,8 @@ const studentTrialFeedbackSchema = new Schema<IStudentTrialFeedback>(
   {
     tenantId: { type: String, required: true },
     trialId: { type: String, required: true },
-    studentId: { type: String, required: true },
+    studentRecordId: { type: String, required: true },
+    studentId: { type: String, required: false },
     interestStatus: {
       type: String,
       enum: ["interested", "not_interested", "need_more_time"],

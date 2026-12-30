@@ -3,7 +3,16 @@ import mongoose, { Schema } from "mongoose";
 export interface ITrialAssignment {
   tenantId: string;
   trialId: string;
-  studentId: string;
+  studentRecordId: string;
+  studentId?: string;
+  student: {
+    studentRecordId: string;
+    studentId?: string;
+    firstName: string;
+    lastName: string;
+    email: string;
+    phoneNumber: number;
+  };
   courseId: string;
   courseName: string;
   teacherId: string;
@@ -21,7 +30,16 @@ const trialAssignmentSchema = new Schema<ITrialAssignment>(
   {
     tenantId: { type: String, required: true },
     trialId: { type: String, required: true },
-    studentId: { type: String, required: true },
+    studentRecordId: { type: String, required: true },
+    studentId: { type: String, required: false },
+    student: {
+      studentRecordId: { type: String, required: true },
+      studentId: { type: String, required: false },
+      firstName: { type: String, required: true },
+      lastName: { type: String, required: true },
+      email: { type: String, required: true },
+      phoneNumber: { type: Number, required: true },
+    },
     courseId: { type: String, required: true },
     courseName: { type: String, required: true },
     teacherId: { type: String, required: true },

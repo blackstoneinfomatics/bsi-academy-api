@@ -4,7 +4,8 @@ export interface ITeacherTrialFeedback {
   tenantId: string;
   trialId: string;
   teacherId: string;
-  studentId: string;
+  studentRecordId: string;
+  studentId?: string;
   learningLevel: "beginner" | "intermediate" | "advanced";
   understanding: "excellent" | "good" | "average";
   participation: "active" | "moderate" | "low";
@@ -17,7 +18,8 @@ const teacherTrialFeedbackSchema = new Schema<ITeacherTrialFeedback>(
     tenantId: { type: String, required: true },
     trialId: { type: String, required: true },
     teacherId: { type: String, required: true },
-    studentId: { type: String, required: true },
+    studentRecordId: { type: String, required: true },
+    studentId: { type: String, required: false },
     learningLevel: {
       type: String,
       enum: ["beginner", "intermediate", "advanced"],

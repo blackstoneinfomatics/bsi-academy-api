@@ -425,7 +425,16 @@ export const assignTrialTeacher = async (
     { tenantId, trialId },
     {
       $set: {
-        studentId: student.studentId,
+        studentRecordId: String(student._id),
+        ...(student.studentId ? { studentId: student.studentId } : {}),
+        student: {
+          studentRecordId: String(student._id),
+          ...(student.studentId ? { studentId: student.studentId } : {}),
+          firstName: student.firstName,
+          lastName: student.lastName,
+          email: student.email,
+          phoneNumber: student.phoneNumber,
+        },
         courseId,
         courseName: catalogCourse.courseName,
         teacherId: teacher.userId,
@@ -473,7 +482,8 @@ export const assignTrialTeacher = async (
     message: "Teacher assigned successfully",
     trial: updatedTrial,
     student: {
-      studentId: student.studentId,
+      studentRecordId: String(student._id),
+      ...(student.studentId ? { studentId: student.studentId } : {}),
       firstName: student.firstName,
       lastName: student.lastName,
       email: student.email,
@@ -520,7 +530,8 @@ export const submitStudentTrialFeedback = async (
     const feedback = await StudentTrialFeedback.create({
       tenantId,
       trialId,
-      studentId: student.studentId,
+      studentRecordId: String(student._id),
+      ...(student.studentId ? { studentId: student.studentId } : {}),
       ...input,
     });
     const status = await syncFeedbackStatus(tenantId, trialId);
@@ -636,13 +647,15 @@ export const submitTeacherTrialFeedback = async (
     throw forbidden("Only the assigned teacher can submit feedback");
   }
   await ensureMeetingCompleted(tenantId, trialId);
+  const student = await getStudentRecord(trial);
 
   try {
     const feedback = await TeacherTrialFeedback.create({
       tenantId,
       trialId,
       teacherId: assignedTeacherId,
-      studentId: trial.student.studentId,
+      studentRecordId: String(student._id),
+      ...(student.studentId ? { studentId: student.studentId } : {}),
       ...input,
     });
     const status = await syncFeedbackStatus(tenantId, trialId);
@@ -689,6 +702,7 @@ export const getTrialManagementDetails = async (
     studentFeedbackStatus: trial.studentFeedbackStatus ?? "pending",
     teacherFeedbackStatus: trial.teacherFeedbackStatus ?? "pending",
     student: {
+      studentRecordId: String(student._id),
       studentId: student.studentId,
       firstName: student.firstName,
       lastName: student.lastName,

@@ -88,7 +88,8 @@ const canViewTrial = (
   }
   if (
     roles.includes("STUDENT") &&
-    details.student.studentId === identity.userId
+    (details.student.studentId === identity.userId ||
+      details.student.studentRecordId === identity.userId)
   ) {
     return;
   }
