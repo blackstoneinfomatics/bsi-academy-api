@@ -16,6 +16,11 @@ const studentSchema = new Schema<IStudents>(
       type: String,
       required: true,
     },
+    trialId: {
+      type: String,
+      required: false,
+      index: true,
+    },
     firstName: {
       type: String,
       required: true,
@@ -150,6 +155,7 @@ const studentSchema = new Schema<IStudents>(
 
 export const zodStudentSchema = z.object({
   tenantId: z.string(),
+  trialId: z.string().trim().min(1).optional(),
   firstName: z.string().min(3),
   lastName: z.string().min(1),
   academicCoach: z.object({

@@ -120,6 +120,7 @@ export interface IUserCreate {
 export interface IStudents extends Document {
   tenantId: string;
   studentId: string;
+  trialId?: string;
   firstName: string;
   lastName: string;
   academicCoach: {
@@ -285,6 +286,11 @@ export interface IMeetingSchedule extends Document {
   remainderInMinutes: number;
   description: string;
   meetingStatus: string;
+  meetingRoomId?: string;
+  meetingStartedAt?: Date;
+  meetingEndedAt?: Date;
+  studentEmailStatus?: "pending" | "sent" | "failed";
+  teacherEmailStatus?: "pending" | "sent" | "failed";
   studentResponse: string;
   status: string;
   createdDate: Date;
@@ -477,6 +483,11 @@ export interface IEvaluation extends Document {
   classStatus: string;
   comments?: string;
   trialClassStatus?: string;
+  trialWorkflowStatus?: "scheduled" | "feedback_pending" | "completed";
+  assignmentNotes?: string;
+  interestStatus?: "interested" | "not_interested" | "need_more_time";
+  studentFeedbackStatus?: "pending" | "submitted";
+  teacherFeedbackStatus?: "pending" | "submitted";
   invoiceStatus?: string;
   paymentLink: string;
   paymentStatus?: string;

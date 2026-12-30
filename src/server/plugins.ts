@@ -59,6 +59,7 @@ import tenantchat from "../api/tenantChat/router";
 import userchat from "../api/userChat/router";
 import requestAPI from "../api/request/router";
 import ticketsAPI from "../api/tickets/router";
+import trialManagementAPI from "../api/trialManagement/router";
 
 export const appPlugins = [
   {
@@ -81,6 +82,9 @@ export const appPlugins = [
   },
   {
     plugin: evaluationAPI,
+  },
+  {
+    plugin: trialManagementAPI,
   },
   {
     plugin: shiftScheduleAPI,
