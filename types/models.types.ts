@@ -508,7 +508,7 @@ export interface IEvaluation extends Document {
   classStatus: string;
   comments?: string;
   trialClassStatus?: string;
-  trialWorkflowStatus?: "scheduled" | "feedback_pending" | "completed";
+  trialWorkflowStatus?: "scheduled" | "rescheduled" | "feedback_pending" | "completed";
   assignmentNotes?: string;
   interestStatus?: "interested" | "not_interested" | "need_more_time";
   studentFeedbackStatus?: "pending" | "submitted";

@@ -336,7 +336,8 @@ const sendTrialMeetingInvitations = async (
   meeting: any,
   student: { firstName?: string; lastName?: string; email: string },
   teacher: { userName: string; email: string },
-  courseName: string
+  courseName: string,
+  isReschedule = false
 ) => {
   const studentName =
     `${student.firstName || ""} ${student.lastName || ""}`.trim() || "Student";
@@ -353,11 +354,15 @@ const sendTrialMeetingInvitations = async (
   if (meeting.studentEmailStatus !== "sent") {
     studentStatus = await sendEmailClient(
       [{ email: student.email }],
-      `Trial Class Meeting Invitation - ${courseName}`,
+      isReschedule
+        ? `Trial Class Rescheduled - ${courseName}`
+        : `Trial Class Meeting Invitation - ${courseName}`,
       [
       `Hello ${studentName},`,
       "",
-      "Your trial class has been scheduled successfully.",
+      isReschedule
+        ? "Your trial class has been rescheduled."
+        : "Your trial class has been scheduled successfully.",
       "",
       `Student Name: ${studentName}`,
       `Course: ${courseName}`,
@@ -381,11 +386,15 @@ const sendTrialMeetingInvitations = async (
   if (meeting.teacherEmailStatus !== "sent") {
     teacherStatus = await sendEmailClient(
       [{ email: teacher.email }],
-      `New Trial Class Assignment - ${courseName}`,
+      isReschedule
+        ? `Trial Class Rescheduled - ${courseName}`
+        : `New Trial Class Assignment - ${courseName}`,
       [
       `Hello ${teacher.userName},`,
       "",
-      "You have been assigned to conduct a trial class.",
+      isReschedule
+        ? "The trial class assigned to you has been rescheduled."
+        : "You have been assigned to conduct a trial class.",
       "",
       `Student Name: ${studentName}`,
       `Course: ${courseName}`,
@@ -605,6 +614,137 @@ export const assignTrialTeacher = async (
     scheduledStartDate: meeting?.scheduledStartDate ?? schedule.date,
     scheduledFrom: meeting?.scheduledFrom ?? schedule.from,
     scheduledTo: meeting?.scheduledTo ?? schedule.to,
+    studentEmailStatus: emailStatus.studentEmailStatus,
+    teacherEmailStatus: emailStatus.teacherEmailStatus,
+  };
+};
+
+export const rescheduleTrial = async (
+  tenantId: string,
+  trialId: string,
+  updatedBy: string,
+  input: { scheduledStartDate: Date; scheduledFrom: string; scheduledTo: string }
+) => {
+  const trial = await getTrial(tenantId, trialId);
+  const [student, assignment, meeting, studentFeedback, teacherFeedback] =
+    await Promise.all([
+      getStudentRecord(trial),
+      TrialAssignmentModel.findOne({ tenantId, trialId }).lean().exec(),
+      getMeeting(tenantId, trialId),
+      StudentTrialFeedback.exists({ tenantId, trialId }),
+      TeacherTrialFeedback.exists({ tenantId, trialId }),
+    ]);
+
+  if (!assignment || !meeting?.meetingLink) {
+    throw conflict("The trial must be assigned and scheduled before it can be rescheduled");
+  }
+  if (/completed|cancelled|canceled/i.test(meeting.meetingStatus || "")) {
+    throw conflict("A completed or cancelled trial cannot be rescheduled");
+  }
+  if (studentFeedback || teacherFeedback) {
+    throw conflict("A trial cannot be rescheduled after feedback has been submitted");
+  }
+
+  const timePattern = /^([01]\d|2[0-3]):[0-5]\d$/;
+  const schedule = {
+    date: new Date(input.scheduledStartDate),
+    from: input.scheduledFrom.trim(),
+    to: input.scheduledTo.trim(),
+  };
+  if (
+    Number.isNaN(schedule.date.getTime()) ||
+    !timePattern.test(schedule.from) ||
+    !timePattern.test(schedule.to) ||
+    schedule.to <= schedule.from
+  ) {
+    throw badRequest("A valid scheduled date and time range are required");
+  }
+  if (
+    meeting.scheduledStartDate &&
+    new Date(meeting.scheduledStartDate).toISOString().slice(0, 10) ===
+      schedule.date.toISOString().slice(0, 10) &&
+    meeting.scheduledFrom === schedule.from &&
+    meeting.scheduledTo === schedule.to
+  ) {
+    throw badRequest("The new schedule must differ from the current schedule");
+  }
+
+  await ensureTeacherAvailableForTrial(
+    tenantId,
+    trialId,
+    assignment.teacherId,
+    schedule
+  );
+
+  const updatedAt = new Date();
+  const [studentUpdate, updatedAssignment, updatedMeeting] = await Promise.all([
+    StudentModel.updateOne(
+      { _id: student._id, tenantId, trialId },
+      {
+        $set: {
+          trialClassSchedule: schedule.date,
+          availableFromTime: schedule.from,
+          availableToTime: schedule.to,
+          lastUpdatedBy: updatedBy,
+          lastUpdatedDate: updatedAt,
+        },
+      }
+    ).exec(),
+    TrialAssignmentModel.findOneAndUpdate(
+      { tenantId, trialId },
+      {
+        $set: {
+          scheduledStartDate: schedule.date,
+          scheduledFrom: schedule.from,
+          scheduledTo: schedule.to,
+          trialWorkflowStatus: "rescheduled",
+        },
+      },
+      { new: true, runValidators: true }
+    ).exec(),
+    MeetingSchedule.findOneAndUpdate(
+      { tenantId, trialId },
+      {
+        $set: {
+          scheduledStartDate: schedule.date,
+          scheduledEndDate: schedule.date,
+          scheduledFrom: schedule.from,
+          scheduledTo: schedule.to,
+          meetingStatus: "scheduled",
+          studentResponse: "PENDING",
+          studentEmailStatus: "pending",
+          teacherEmailStatus: "pending",
+          lastUpdatedBy: updatedBy,
+          lastUpdatedDate: updatedAt,
+        },
+      },
+      { new: true, runValidators: true }
+    ).exec(),
+  ]);
+
+  if (!studentUpdate.matchedCount || !updatedAssignment || !updatedMeeting) {
+    throw conflict("The trial schedule could not be updated across all records");
+  }
+
+  const emailStatus = await sendTrialMeetingInvitations(
+    tenantId,
+    trialId,
+    updatedMeeting,
+    student,
+    { userName: assignment.teacherName, email: assignment.teacherEmail },
+    assignment.courseName,
+    true
+  );
+
+  return {
+    success: true,
+    message: "Trial rescheduled successfully",
+    trial: updatedAssignment,
+    meetingLink: updatedMeeting.meetingLink,
+    meetingStatus: updatedMeeting.meetingStatus,
+    scheduledStartDate: updatedMeeting.scheduledStartDate,
+    scheduledFrom: updatedMeeting.scheduledFrom,
+    scheduledTo: updatedMeeting.scheduledTo,
     studentEmailStatus: emailStatus.studentEmailStatus,
     teacherEmailStatus: emailStatus.teacherEmailStatus,
   };

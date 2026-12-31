@@ -8,6 +8,7 @@ import {
   submitGuestStudentTrialFeedback,
   submitTeacherTrialFeedback,
   completeTrialMeeting,
+  rescheduleTrial,
   resendTrialMeetingInvitations,
 } from "../../operations/trialManagement";
 
@@ -24,6 +25,11 @@ const assignmentSchema = z.object({
     teacherName: objectIdLike,
   }).strict(),
   assignmentNotes: z.string().max(2000).optional(),
+}).strict();
+const rescheduleSchema = z.object({
+  scheduledStartDate: z.coerce.date(),
+  scheduledFrom: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+  scheduledTo: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
 }).strict();
 const studentFeedbackSchema = z.object({
   trialId: objectIdLike.optional(),
@@ -149,6 +155,19 @@ export default {
     const result = await completeTrialMeeting(
       identity.tenantId,
       String(req.params.trialId)
+    );
+    return h.response({ success: true, data: result }).code(200);
+  },
+
+  async reschedule(req: Request, h: ResponseToolkit) {
+    const identity = getIdentity(req.auth.credentials);
+    requireRole(identity, ["ADMIN", "SUPERADMIN", "ACADEMICCOACH"]);
+    const input = rescheduleSchema.parse(req.payload);
+    const result = await rescheduleTrial(
+      identity.tenantId,
+      String(req.params.trialId),
+      identity.userId,
+      input
     );
     return h.response({ success: true, data: result }).code(200);
   },

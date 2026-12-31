@@ -24,7 +24,11 @@ export interface ITrialAssignment {
   teacherEmail: string;
   assignmentNotes: string;
   assignmentStatus: "assigned";
-  trialWorkflowStatus: "scheduled" | "feedback_pending" | "completed";
+  trialWorkflowStatus:
+    | "scheduled"
+    | "rescheduled"
+    | "feedback_pending"
+    | "completed";
   studentFeedbackStatus: "pending" | "submitted";
   teacherFeedbackStatus: "pending" | "submitted";
   interestStatus?: "interested" | "not_interested" | "need_more_time";
@@ -62,7 +66,7 @@ const trialAssignmentSchema = new Schema<ITrialAssignment>(
     },
     trialWorkflowStatus: {
       type: String,
-      enum: ["scheduled", "feedback_pending", "completed"],
+      enum: ["scheduled", "rescheduled", "feedback_pending", "completed"],
       default: "scheduled",
       required: true,
     },

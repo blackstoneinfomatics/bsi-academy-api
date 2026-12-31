@@ -36,6 +36,11 @@ const register = async (server: Server): Promise<void> => {
     },
     {
       method: "POST",
+      path: "/trial-management/{trialId}/reschedule",
+      options: { handler: handler.reschedule, auth, tags: ["api", "trial-management"] },
+    },
+    {
+      method: "POST",
       path: "/trial-management/{trialId}/resend-invitations",
       options: { handler: handler.resendInvitations, auth, tags: ["api", "trial-management"] },
     },
