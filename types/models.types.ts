@@ -124,6 +124,12 @@ export interface IStudents extends Document {
   courseId?: string;
   courseName?: string;
   trialMode?: string;
+  studentStatus:
+    | "pending"
+    | "scheduled"
+    | "rescheduled"
+    | "feedback_pending"
+    | "completed";
   firstName: string;
   lastName: string;
   academicCoach: {

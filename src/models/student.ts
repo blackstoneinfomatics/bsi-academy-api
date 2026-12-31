@@ -24,6 +24,12 @@ const studentSchema = new Schema<IStudents>(
     courseId: { type: String, required: false },
     courseName: { type: String, required: false },
     trialMode: { type: String, required: false },
+    studentStatus: {
+      type: String,
+      enum: ["pending", "scheduled", "rescheduled", "feedback_pending", "completed"],
+      default: "pending",
+      required: true,
+    },
     firstName: {
       type: String,
       required: true,

@@ -1,5 +1,6 @@
 import { IStudentCreate, IStudents } from "../../types/models.types";
 import StudentModel from "../models/student";
+import TrialAssignmentModel from "../models/trialAssignment";
 import { appStatus, commonMessages, studentMessages } from "../config/messages";
 import { badRequest } from "@hapi/boom";
 import { isNil } from "lodash";
@@ -17,6 +18,93 @@ import UserModel from "../models/users";
 import { generateRollNo, generateTrialId } from "./rollcounter";
 import users from "../models/users";
 
+const addTrialManagementDetails = async (students: IStudents[]) => {
+  const studentsWithTrials = students.filter(
+    (student) => student.trialId && student.tenantId
+  );
+  if (studentsWithTrials.length === 0) {
+    return students.map((student) => ({
+      ...student.toObject(),
+      trialManagement: null,
+    }));
+  }
+
+  const trialFilter = {
+    $or: studentsWithTrials.map((student) => ({
+      tenantId: student.tenantId,
+      trialId: student.trialId,
+    })),
+  };
+  const [assignments, meetings] = await Promise.all([
+    TrialAssignmentModel.find(trialFilter).lean().exec(),
+    MeetingSchedule.find(trialFilter).lean().exec(),
+  ]);
+  const assignmentsByTrial = new Map(
+    assignments.map((assignment) => [
+      `${assignment.tenantId}:${assignment.trialId}`,
+      assignment,
+    ])
+  );
+  const meetingsByTrial = new Map(
+    meetings.map((meeting) => [
+      `${meeting.tenantId}:${meeting.trialId}`,
+      meeting,
+    ])
+  );
+
+  return students.map((student) => {
+    const key = `${student.tenantId}:${student.trialId || ""}`;
+    const assignment = assignmentsByTrial.get(key);
+    const meeting = meetingsByTrial.get(key);
+    return {
+      ...student.toObject(),
+      trialManagement: {
+        trialId: student.trialId || null,
+        trialWorkflowStatus:
+          assignment?.trialWorkflowStatus || student.studentStatus || "pending",
+        assignmentStatus: assignment?.assignmentStatus || "unassigned",
+        trialMode:
+          assignment?.trialMode ||
+          student.trialClassMode ||
+          student.trialMode ||
+          "Online",
+        interestStatus: assignment?.interestStatus || null,
+        studentFeedbackStatus:
+          assignment?.studentFeedbackStatus || "pending",
+        teacherFeedbackStatus:
+          assignment?.teacherFeedbackStatus || "pending",
+        course: {
+          courseId: assignment?.courseId || student.courseId || null,
+          courseName:
+            assignment?.courseName ||
+            student.courseName ||
+            student.learningInterest ||
+            null,
+        },
+        teacher: assignment
+          ? {
+              teacherId: assignment.teacherId,
+              teacherName: assignment.teacherName,
+            }
+          : null,
+        assignmentNotes: assignment?.assignmentNotes || "",
+        meeting: meeting || assignment
+          ? {
+              meetingStatus: meeting?.meetingStatus || null,
+              scheduledStartDate:
+                meeting?.scheduledStartDate ||
+                assignment?.scheduledStartDate ||
+                null,
+              scheduledFrom:
+                meeting?.scheduledFrom || assignment?.scheduledFrom || null,
+              scheduledTo:
+                meeting?.scheduledTo || assignment?.scheduledTo || null,
+            }
+          : null,
+      },
+    };
+  });
+};
 
 
 
@@ -170,7 +258,7 @@ export const createStudent = async (
 
 export const getAllStudentsRecords = async (
   params: GetAllRecordsParams
-): Promise<{ totalCount: number; students: IStudents[] }> => {
+) => {
   const {academicCoachId, searchText,  sortBy,
     sortOrder,offset, limit, filterValues } = params;
 
@@ -232,6 +320,7 @@ export const getAllStudentsRecords = async (
     // Count total records for the query
     StudentModel.countDocuments(query).exec(),
   ]);
+  const studentsWithTrialManagement = await addTrialManagementDetails(students);
 
   // Log successful retrieval
   AppLogger.info(studentMessages.GET_ALL_LIST_SUCCESS, {
@@ -239,18 +328,21 @@ export const getAllStudentsRecords = async (
   });
 
   // Return total count and fetched students
-  return { totalCount, students };
+  return { totalCount, students: studentsWithTrialManagement };
 };
 
 
 
 
-export const getStudentRecordById = async (
-  id: string
-): Promise<IStudents | null> => {
-  return StudentModel.findOne({
+export const getStudentRecordById = async (id: string) => {
+  const student = await StudentModel.findOne({
     _id: new Types.ObjectId(id),
-  }).lean();
+  }).exec();
+  if (!student) {
+    return null;
+  }
+  const [studentWithTrialManagement] = await addTrialManagementDetails([student]);
+  return studentWithTrialManagement;
 };
 
 export const getStudentRecordByData = async (

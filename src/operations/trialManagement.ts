@@ -201,20 +201,37 @@ const syncFeedbackStatus = async (tenantId: string, trialId: string) => {
     TeacherTrialFeedback.findOne({ tenantId, trialId }).lean().exec(),
   ]);
   const bothSubmitted = Boolean(studentFeedback && teacherFeedback);
+  const trialWorkflowStatus: "completed" | "feedback_pending" = bothSubmitted
+    ? "completed"
+    : "feedback_pending";
   const update = {
     studentFeedbackStatus: studentFeedback ? "submitted" : "pending",
     teacherFeedbackStatus: teacherFeedback ? "submitted" : "pending",
-    trialWorkflowStatus: bothSubmitted ? "completed" : "feedback_pending",
+    trialWorkflowStatus,
     ...(bothSubmitted
     ? { interestStatus: studentFeedback!.interestStatus }
       : {}),
   };
-  const result = await TrialAssignmentModel.updateOne(
-    { tenantId, trialId },
-    { $set: update }
-  ).exec();
-  if (!result.matchedCount) {
+  const [assignmentResult, studentResult] = await Promise.all([
+    TrialAssignmentModel.updateOne(
+      { tenantId, trialId },
+      { $set: update }
+    ).exec(),
+    StudentModel.updateOne(
+      { tenantId, trialId },
+      {
+        $set: {
+          studentStatus: trialWorkflowStatus,
+          lastUpdatedDate: new Date(),
+        },
+      }
+    ).exec(),
+  ]);
+  if (!assignmentResult.matchedCount) {
     throw conflict("Trial assignment record not found");
+  }
+  if (!studentResult.matchedCount) {
+    throw conflict("Student booking not found while synchronizing trial status");
   }
   return update;
 };
@@ -434,7 +451,8 @@ export const assignTrialTeacher = async (
   trialId: string,
   teacherId: string,
   teacherName: string,
-  assignmentNotes?: string
+  assignmentNotes?: string,
+  updatedBy?: string
 ) => {
   const trial = await getTrial(tenantId, trialId);
   const student = await getStudentRecord(trial);
@@ -562,6 +580,19 @@ export const assignTrialTeacher = async (
   if (!updatedTrial) {
     throw notFound("Trial not found");
   }
+  const studentStatusUpdate = await StudentModel.updateOne(
+    { _id: student._id, tenantId, trialId },
+    {
+      $set: {
+        studentStatus: "scheduled",
+        lastUpdatedDate: new Date(),
+        ...(updatedBy ? { lastUpdatedBy: updatedBy } : {}),
+      },
+    }
+  ).exec();
+  if (!studentStatusUpdate.matchedCount) {
+    throw conflict("Student booking was not found while updating trial status");
+  }
 
   const meeting = await createOrGetTrialMeeting(
     tenantId,
@@ -685,6 +716,7 @@ export const rescheduleTrial = async (
           trialClassSchedule: schedule.date,
           availableFromTime: schedule.from,
           availableToTime: schedule.to,
+          studentStatus: "rescheduled",
           lastUpdatedBy: updatedBy,
           lastUpdatedDate: updatedAt,
         },
@@ -823,9 +855,10 @@ export const submitGuestStudentTrialFeedback = async (
 
 export const completeTrialMeeting = async (tenantId: string, trialId: string) => {
   const trial = await getTrial(tenantId, trialId);
-  const [meeting, assignment] = await Promise.all([
+  const [meeting, assignment, student] = await Promise.all([
     getMeeting(tenantId, trialId),
     TrialAssignmentModel.exists({ tenantId, trialId }),
+    getStudentRecord(trial),
   ]);
   if (!assignment) {
     throw notFound("Trial assignment not found");
@@ -845,16 +878,27 @@ export const completeTrialMeeting = async (tenantId: string, trialId: string) =>
       },
     }
   ).exec();
-  const assignmentUpdate = await TrialAssignmentModel.updateOne(
-    { tenantId, trialId },
-    {
-      $set: {
-        trialWorkflowStatus: "feedback_pending",
-      },
-    }
-  ).exec();
-  if (!assignmentUpdate.matchedCount) {
-    throw conflict("Trial assignment record not found");
+  const [assignmentUpdate, studentUpdate] = await Promise.all([
+    TrialAssignmentModel.updateOne(
+      { tenantId, trialId },
+      {
+        $set: {
+          trialWorkflowStatus: "feedback_pending",
+        },
+      }
+    ).exec(),
+    StudentModel.updateOne(
+      { _id: student._id, tenantId, trialId },
+      {
+        $set: {
+          studentStatus: "feedback_pending",
+          lastUpdatedDate: endedAt,
+        },
+      }
+    ).exec(),
+  ]);
+  if (!assignmentUpdate.matchedCount || !studentUpdate.matchedCount) {
+    throw conflict("Trial status could not be synchronized with the student booking");
   }
 
   return {
@@ -862,6 +906,7 @@ export const completeTrialMeeting = async (tenantId: string, trialId: string) =>
     meetingStatus: "completed",
     meetingEndedAt: endedAt,
     status: "feedback_pending",
+    studentStatus: "feedback_pending",
   };
 };
 

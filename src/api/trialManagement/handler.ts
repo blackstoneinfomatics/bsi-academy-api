@@ -115,7 +115,8 @@ export default {
       input.trialId,
       input.teacher.teacherId,
       input.teacher.teacherName,
-      input.assignmentNotes
+      input.assignmentNotes,
+      identity.userId
     );
     return h.response({ success: true, data: result }).code(200);
   },
