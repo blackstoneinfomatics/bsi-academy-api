@@ -120,7 +120,10 @@ export interface IUserCreate {
 export interface IStudents extends Document {
   tenantId: string;
   studentId: string;
-  trialId: string;
+  trialId?: string;
+  courseId?: string;
+  courseName?: string;
+  trialMode?: string;
   firstName: string;
   lastName: string;
   academicCoach: {
@@ -173,8 +176,11 @@ export interface IStudents extends Document {
 
 export interface IStudentCreate {
   firstName: string;
-  trialId :string;
   tenantId: string;
+  trialId?: string;
+  courseId?: string;
+  courseName?: string;
+  trialMode?: string;
   lastName: string;
   academicCoach: {
     academicCoachId: string;

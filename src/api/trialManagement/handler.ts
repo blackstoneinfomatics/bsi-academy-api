@@ -1,11 +1,11 @@
 import { Request, ResponseToolkit } from "@hapi/hapi";
-import { forbidden, unauthorized } from "@hapi/boom";
+import { badRequest, forbidden, unauthorized } from "@hapi/boom";
 import { z } from "zod";
 import {
   assignTrialTeacher,
   getTrialFeedback,
   getTrialManagementDetails,
-  submitStudentTrialFeedback,
+  submitGuestStudentTrialFeedback,
   submitTeacherTrialFeedback,
   completeTrialMeeting,
   resendTrialMeetingInvitations,
@@ -14,20 +14,17 @@ import {
 const objectIdLike = z.string().trim().min(1);
 const assignmentSchema = z.object({
   trialId: objectIdLike,
-  courseId: objectIdLike,
-  courseName: objectIdLike,
-  scheduledStartDate: z.coerce.date(),
-  scheduledFrom: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
-  scheduledTo: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
+  courseId: objectIdLike.optional(),
+  courseName: objectIdLike.optional(),
+  scheduledStartDate: z.coerce.date().optional(),
+  scheduledFrom: z.string().optional(),
+  scheduledTo: z.string().optional(),
   teacher: z.object({
     teacherId: objectIdLike,
     teacherName: objectIdLike,
   }).strict(),
   assignmentNotes: z.string().max(2000).optional(),
-}).strict().refine(
-  (input) => input.scheduledTo > input.scheduledFrom,
-  { message: "scheduledTo must be later than scheduledFrom", path: ["scheduledTo"] }
-);
+}).strict();
 const studentFeedbackSchema = z.object({
   trialId: objectIdLike.optional(),
   interestStatus: z.enum(["interested", "not_interested", "need_more_time"]),
@@ -110,35 +107,21 @@ export default {
     const result = await assignTrialTeacher(
       identity.tenantId,
       input.trialId,
-      input.courseId,
-      input.courseName,
       input.teacher.teacherId,
       input.teacher.teacherName,
-      {
-        date: input.scheduledStartDate,
-        from: input.scheduledFrom,
-        to: input.scheduledTo,
-      },
       input.assignmentNotes
     );
     return h.response({ success: true, data: result }).code(200);
   },
 
   async submitStudentFeedback(req: Request, h: ResponseToolkit) {
-    const identity = getIdentity(req.auth.credentials);
-    requireRole(identity, ["STUDENT"]);
     const input = studentFeedbackSchema.parse(req.payload);
     const trialId = input.trialId || String(req.params.trialId || "");
     if (!trialId) {
-      throw unauthorized("trialId is required");
+      throw badRequest("trialId is required");
     }
     const { trialId: _trialId, ...feedback } = input;
-    const result = await submitStudentTrialFeedback(
-      identity.tenantId,
-      trialId,
-      identity.userId,
-      feedback
-    );
+    const result = await submitGuestStudentTrialFeedback(trialId, feedback);
     return h.response({ success: true, data: result }).code(201);
   },
 

@@ -15,6 +15,10 @@ export interface ITrialAssignment {
   };
   courseId: string;
   courseName: string;
+  trialMode: string;
+  scheduledStartDate: Date;
+  scheduledFrom: string;
+  scheduledTo: string;
   teacherId: string;
   teacherName: string;
   teacherEmail: string;
@@ -42,6 +46,10 @@ const trialAssignmentSchema = new Schema<ITrialAssignment>(
     },
     courseId: { type: String, required: true },
     courseName: { type: String, required: true },
+    trialMode: { type: String, required: true },
+    scheduledStartDate: { type: Date, required: true },
+    scheduledFrom: { type: String, required: true },
+    scheduledTo: { type: String, required: true },
     teacherId: { type: String, required: true },
     teacherName: { type: String, required: true },
     teacherEmail: { type: String, required: true },

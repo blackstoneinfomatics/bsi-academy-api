@@ -12,12 +12,12 @@ const register = async (server: Server): Promise<void> => {
     {
       method: "POST",
       path: "/trial-management/{trialId}/student-feedback",
-      options: { handler: handler.submitStudentFeedback, auth, tags: ["api", "trial-management"] },
+      options: { handler: handler.submitStudentFeedback, tags: ["api", "trial-management"] },
     },
     {
       method: "POST",
       path: "/trial-management/student-feedback",
-      options: { handler: handler.submitStudentFeedback, auth, tags: ["api", "trial-management"] },
+      options: { handler: handler.submitStudentFeedback, tags: ["api", "trial-management"] },
     },
     {
       method: "POST",

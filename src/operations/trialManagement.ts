@@ -6,6 +6,7 @@ import TrialAssignmentModel from "../models/trialAssignment";
 import UserModel from "../models/users";
 import CourseModel from "../models/course";
 import MeetingSchedule from "../models/calendar";
+import TeacherAvailableSlotModel from "../models/teacheravaliableslots";
 import { sendEmailClient } from "../shared/email";
 import StudentTrialFeedback, {
   IStudentTrialFeedback,
@@ -61,10 +62,15 @@ const getTrial = async (tenantId: string, trialId: string): Promise<Trial> => {
       studentCountry: student.country,
       studentCountryCode: student.countryCode,
       learningInterest: student.learningInterest,
-      preferredFromTime: student.preferredFromTime || student.availableFromTime,
-      preferredToTime: student.preferredToTime || student.availableToTime,
-      preferredDate: student.startDate,
+      preferredFromTime:
+        student.availableFromTime || student.preferredFromTime,
+      preferredToTime:
+        student.availableToTime || student.preferredToTime,
+      preferredDate: student.trialClassSchedule || student.startDate,
       timeZone: student.timeZone || "Asia/Kolkata",
+      courseId: student.courseId || "",
+      courseName: student.courseName || student.learningInterest,
+      trialMode: student.trialClassMode || student.trialMode || "Online",
     },
     teacher: {
       teacherId: assignment?.teacherId || "",
@@ -99,6 +105,77 @@ const getStudentRecord = async (trial: Trial) => {
 
 const getMeeting = async (tenantId: string, trialId: string) =>
   MeetingSchedule.findOne({ tenantId, trialId }).exec();
+
+const resolveTrialSchedule = (student: Awaited<ReturnType<typeof getStudentRecord>>) => {
+  const date = new Date(student.trialClassSchedule || student.startDate);
+  const from = String(
+    student.availableFromTime || student.preferredFromTime || ""
+  ).trim();
+  const to = String(
+    student.availableToTime || student.preferredToTime || ""
+  ).trim();
+  const timePattern = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+  if (Number.isNaN(date.getTime()) || !timePattern.test(from) || !timePattern.test(to) || to <= from) {
+    throw badRequest("Trial date and valid preferred time range are required on the student booking");
+  }
+
+  return { date, from, to };
+};
+
+const ensureTeacherAvailableForTrial = async (
+  tenantId: string,
+  trialId: string,
+  teacherId: string,
+  schedule: { date: Date; from: string; to: string }
+) => {
+  const dateKey = schedule.date.toISOString().slice(0, 10);
+  const [availableSlots, existingMeeting] = await Promise.all([
+    TeacherAvailableSlotModel.find({
+      tenantId,
+      teacherId,
+      date: dateKey,
+      isStatus: true,
+    }).sort({ from: 1 }).lean().exec(),
+    MeetingSchedule.exists({
+      tenantId,
+      trialId: { $ne: trialId },
+      "teacher.teacherId": teacherId,
+      scheduledStartDate: {
+        $gte: new Date(`${dateKey}T00:00:00.000Z`),
+        $lt: new Date(
+          new Date(`${dateKey}T00:00:00.000Z`).getTime() + 24 * 60 * 60 * 1000
+        ),
+      },
+      scheduledFrom: { $lt: schedule.to },
+      scheduledTo: { $gt: schedule.from },
+      status: "Active",
+      meetingStatus: {
+        $nin: ["completed", "Completed", "cancelled", "Cancelled", "canceled", "Canceled"],
+      },
+    }),
+  ]);
+
+  let coveredUntil = schedule.from;
+  for (const slot of availableSlots) {
+    if (slot.from > coveredUntil) {
+      break;
+    }
+    if (slot.from <= coveredUntil && slot.to > coveredUntil) {
+      coveredUntil = slot.to;
+    }
+    if (coveredUntil >= schedule.to) {
+      break;
+    }
+  }
+
+  if (coveredUntil < schedule.to) {
+    throw conflict("Selected teacher is not available for the trial's scheduled time");
+  }
+  if (existingMeeting) {
+    throw conflict("Selected teacher already has a meeting during the trial time");
+  }
+};
 
 const ensureMeetingCompleted = async (tenantId: string, trialId: string) => {
   const [meeting, assignment] = await Promise.all([
@@ -178,6 +255,7 @@ const createOrGetTrialMeeting = async (
             courseId: course.courseReferenceId,
             courseName: course.courseName,
           },
+          meetingType: trial.student.trialMode || "Online",
           scheduledStartDate: schedule.date,
           scheduledEndDate: schedule.date,
           scheduledFrom: schedule.from,
@@ -230,7 +308,7 @@ const createOrGetTrialMeeting = async (
       courseName: course.courseName,
     },
     classType: "Trial class",
-    meetingType: "Online",
+    meetingType: trial.student.trialMode || "Online",
     meetingLink,
     meetingRoomId,
     isScheduledMeeting: true,
@@ -345,25 +423,45 @@ const sendTrialMeetingInvitations = async (
 export const assignTrialTeacher = async (
   tenantId: string,
   trialId: string,
-  courseId: string,
-  courseName: string,
   teacherId: string,
   teacherName: string,
-  schedule: { date: Date; from: string; to: string },
   assignmentNotes?: string
 ) => {
   const trial = await getTrial(tenantId, trialId);
-  const courseConditions: FilterQuery<typeof CourseModel>[] = [
-    { "course.courseId": courseId },
-  ];
-  if (Types.ObjectId.isValid(courseId)) {
-    courseConditions.push({ _id: new Types.ObjectId(courseId) });
+  const student = await getStudentRecord(trial);
+  const schedule = resolveTrialSchedule(student);
+  const requestedCourseName = String(
+    student.courseName || student.learningInterest || ""
+  ).trim();
+  const requestedCourseId = String(student.courseId || "").trim();
+  const courseConditions: FilterQuery<typeof CourseModel>[] = [];
+  if (requestedCourseId) {
+    courseConditions.push({ "course.courseId": requestedCourseId });
+    if (Types.ObjectId.isValid(requestedCourseId)) {
+      courseConditions.push({ _id: new Types.ObjectId(requestedCourseId) });
+    }
   }
-  const [student, courseResult, teacher] = await Promise.all([
-    getStudentRecord(trial),
+  if (requestedCourseName) {
+    courseConditions.push({ courseName: requestedCourseName });
+  }
+  if (courseConditions.length === 0) {
+    throw badRequest("Course details are missing from the student booking");
+  }
+
+  const [courseResult, teacher] = await Promise.all([
     CourseModel.findOne({
-      tenantId,
-      $or: courseConditions,
+      $and: [
+        {
+          $or: [
+            { tenantId },
+            { tenantId: { $exists: false } },
+            { tenantId: null },
+            { tenantId: "" },
+          ],
+        },
+        { $or: courseConditions },
+        { status: "Active" },
+      ],
     }).exec(),
     UserModel.findOne({
       tenantId,
@@ -372,39 +470,35 @@ export const assignTrialTeacher = async (
       status: "Active",
     }).exec(),
   ]);
-  const requestedCourseName = courseName.trim();
-  const trialCourseName = String(trial.student.learningInterest).trim();
   const catalogCourse: any =
     courseResult ||
-    (requestedCourseName.toLocaleLowerCase() ===
-    trialCourseName.toLocaleLowerCase()
-      ? { courseName: trialCourseName }
+    (requestedCourseName && requestedCourseId
+      ? { courseName: requestedCourseName }
       : null);
   if (!catalogCourse) {
-    throw notFound(
-      `Course '${requestedCourseName}' does not match the trial's course name`
-    );
+    throw notFound(`Course '${requestedCourseName}' was not found for this tenant`);
   }
-  if (
-    catalogCourse.courseName.trim().toLocaleLowerCase() !==
-      requestedCourseName.toLocaleLowerCase() ||
-    requestedCourseName.toLocaleLowerCase() !== trialCourseName.toLocaleLowerCase()
-  ) {
+  const resolvedCourseName =
+    String(catalogCourse.courseName || requestedCourseName).trim();
+  if (requestedCourseName &&
+    resolvedCourseName.toLocaleLowerCase() !== requestedCourseName.toLocaleLowerCase()) {
     throw badRequest("Course does not match the trial's selected course");
   }
+  const courseId =
+    requestedCourseId ||
+    String(catalogCourse.course?.courseId || catalogCourse._id || "");
+  if (!courseId) {
+    throw badRequest("Course ID is missing from the student booking and course catalog");
+  }
+  const course = {
+    courseReferenceId: courseId,
+    courseName: resolvedCourseName,
+  };
   if (!teacher) {
     throw notFound("Active teacher not found for this tenant");
   }
-  const eligiblePosition =
-    trial.student.learningInterest === "Quran"
-      ? "Quran Teacher"
-      : trial.student.learningInterest === "Islamic Studies"
-        ? "Islamic Teacher"
-        : trial.student.learningInterest === "Arabic"
-          ? "Arabic Teacher"
-          : null;
-  if (eligiblePosition && teacher.position && teacher.position !== eligiblePosition) {
-    throw badRequest("Teacher is not eligible to teach the selected course");
+  if (!teacher.userId) {
+    throw badRequest("Active teacher is missing a teacher ID");
   }
   if (
     teacher.userName.trim().toLocaleLowerCase() !==
@@ -412,6 +506,7 @@ export const assignTrialTeacher = async (
   ) {
     throw badRequest("Teacher name does not match teacherId");
   }
+  await ensureTeacherAvailableForTrial(tenantId, trialId, teacher.userId, schedule);
 
   const [existingStudentFeedback, existingTeacherFeedback] = await Promise.all([
     StudentTrialFeedback.exists({ tenantId, trialId }),
@@ -435,8 +530,14 @@ export const assignTrialTeacher = async (
           email: student.email,
           phoneNumber: student.phoneNumber,
         },
+        trialMode: String(
+          student.trialClassMode || student.trialMode || "Online"
+        ),
+        scheduledStartDate: schedule.date,
+        scheduledFrom: schedule.from,
+        scheduledTo: schedule.to,
         courseId,
-        courseName: catalogCourse.courseName,
+        courseName: resolvedCourseName,
         teacherId: teacher.userId,
         teacherName: teacher.userName,
         teacherEmail: teacher.email,
@@ -457,7 +558,7 @@ export const assignTrialTeacher = async (
     tenantId,
     trial,
     student,
-    { courseReferenceId: courseId, courseName: catalogCourse.courseName },
+    course,
     {
       userId: teacher.userId || "",
       userName: teacher.userName || "Teacher",
@@ -474,7 +575,7 @@ export const assignTrialTeacher = async (
       userName: teacher.userName,
       email: teacher.email || "",
     },
-    catalogCourse.courseName
+    resolvedCourseName
   );
 
   return {
@@ -489,7 +590,7 @@ export const assignTrialTeacher = async (
       email: student.email,
       phoneNumber: student.phoneNumber,
     },
-    course: { courseId, courseName: catalogCourse.courseName },
+    course: { courseId, courseName: resolvedCourseName },
     teacher: {
       teacherId: teacher.userId,
       teacherName: teacher.userName,
@@ -499,6 +600,8 @@ export const assignTrialTeacher = async (
     meetingStatus: meeting?.meetingStatus ?? "scheduled",
     meetingRoomId: meeting?.meetingRoomId ?? null,
     meetingCreatedAt: meeting?.createdDate ?? null,
+    trialMode:
+      student.trialClassMode || student.trialMode || "Online",
     scheduledStartDate: meeting?.scheduledStartDate ?? schedule.date,
     scheduledFrom: meeting?.scheduledFrom ?? schedule.from,
     scheduledTo: meeting?.scheduledTo ?? schedule.to,
@@ -547,6 +650,35 @@ export const submitStudentTrialFeedback = async (
     }
     throw error;
   }
+};
+
+export const submitGuestStudentTrialFeedback = async (
+  trialId: string,
+  input: Pick<
+    IStudentTrialFeedback,
+    "interestStatus" | "overallRating" | "feedbackComments"
+  >
+) => {
+  const matchingBookings = await StudentModel.find({ trialId: trialId.trim() })
+    .select("tenantId")
+    .limit(2)
+    .lean()
+    .exec();
+
+  if (matchingBookings.length === 0) {
+    throw notFound("Trial not found");
+  }
+  if (matchingBookings.length > 1) {
+    throw conflict("Trial ID matches multiple tenants; guest feedback cannot be resolved");
+  }
+
+  const booking = matchingBookings[0];
+  return submitStudentTrialFeedback(
+    booking.tenantId,
+    trialId.trim(),
+    String(booking._id),
+    input
+  );
 };
 
 export const completeTrialMeeting = async (tenantId: string, trialId: string) => {
@@ -698,6 +830,7 @@ export const getTrialManagementDetails = async (
     tenantId,
     status: trial.trialWorkflowStatus ?? "scheduled",
     assignmentStatus: trial.assignmentStatus,
+    trialMode: trial.student.trialMode || "Online",
     interestStatus: trial.interestStatus ?? null,
     studentFeedbackStatus: trial.studentFeedbackStatus ?? "pending",
     teacherFeedbackStatus: trial.teacherFeedbackStatus ?? "pending",
